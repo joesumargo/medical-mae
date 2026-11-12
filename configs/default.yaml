@@ -1,6 +1,7 @@
 MODEL:
   name: "MAESTER"
   img_size: 80
+  in_chans: 100  # HeiPorSPECTRAL spectral channels
   patch_size: 5
   embed: 192
   embed_dim: 192
@@ -14,17 +15,24 @@ MODEL:
   pos_encode_w: 0.08
   central_patch: 4
 DATASET:
-  name: "BetaSegDataset2D"
-  path_list:
-    - "../dataset/high_c1_source_tensor"
-    - "../dataset/high_c2_source_tensor"
-    - "../dataset/high_c3_source_tensor"
-  pad: 4
-  aug: "betaAug2D"
-  num_workers: 2
-  batch_size: 32
+  name: "HeiPorSpectralDataset"
+  root: "../dataset/HeiPorSPECTRAL"  # folder containing data/ and intermediates/
+  source: "L1"  # "L1" = intermediates/preprocessing/L1/*.blosc, "raw" = data/subjects/*/*/*_SpecCube.dat
+  subjects: null  # e.g. ["P086", "P087"]; null = all 11 subjects
   vol_size: 80
-  patch_size: 5
+  crop_size: 80  # region cut from the 480x640 cube, resized to vol_size if different
+  scale: 100.0  # L1-normalised spectra sum to 1 over 100 channels -> mean value 1
+  spatial_aug: "hsiSpatialAug"  # flips + 90 degree rotations; null to disable
+  spatial_prob: 0.5
+  spectral_aug: "hsiSpectralAug"  # intensity scaling, per-band gain jitter, noise; null to disable
+  spectral_prob: 0.5
+  spectral_scale: 0.1  # global intensity factor in [0.9, 1.1]
+  # NOTE: per-band gain breaks L1 normalisation (a pixel's spectrum no longer sums to `scale`).
+  # Set to 0 if the normalisation must be preserved.
+  spectral_band_scale: 0.05  # per-band factor in [0.95, 1.05]
+  spectral_noise_std: 0.02  # relative to the scaled data (mean 1)
+  num_workers: 8
+  batch_size: 32
 ENGINE:
   name: "train_engine"
   epoch: 2800

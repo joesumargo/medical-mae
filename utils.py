@@ -1,4 +1,6 @@
 import os
+from typing import Dict
+
 import torch
 import yaml
 import numpy as np
@@ -42,11 +44,8 @@ def read_yaml(path) -> Dict:
     """
     Helper function to read yaml file
     """
-    file = open(path, "r", encoding="utf-8")
-    string = file.read()
-    data_dict = yaml.safe_load(string)
-
-    return data_dict
+    with open(path, "r", encoding="utf-8") as file:
+        return yaml.safe_load(file)
 
 
 def save_checkpoint(path, state_dict, name):

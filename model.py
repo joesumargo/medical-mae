@@ -14,7 +14,7 @@ def model_config(cfg):
     print("img_size and patch_size configed")
     model = MAESTER_MODEL(
         img_size=img_size, 
-        in_chans=1,
+        in_chans=cfg.get("in_chans", 1),
         patch_size=patch_size, 
         embed_dim=cfg["embed_dim"], 
         depth=cfg["depth"], 
@@ -57,6 +57,7 @@ class MAESTER_MODEL(nn.Module):
         print("patch_size:", patch_size)
     
 
+        self.in_chans = in_chans
         self.patch_embed = PatchEmbed(img_size, patch_size, in_chans, embed_dim)
         num_patches = self.patch_embed.num_patches
 
@@ -155,16 +156,16 @@ class MAESTER_MODEL(nn.Module):
 
     def patchify(self, imgs):
         """
-        imgs: (N, 1, H, W)
-        x: (N, L, patch_size**2 *3)
+        imgs: (N, C, H, W)
+        x: (N, L, patch_size**2 *C)
         """
         p = self.patch_embed.patch_size[0]
         assert imgs.shape[2] == imgs.shape[3] and imgs.shape[2] % p == 0
 
         h = w = imgs.shape[2] // p
-        x = imgs.reshape(shape=(imgs.shape[0], 1, h, p, w, p))
+        x = imgs.reshape(shape=(imgs.shape[0], self.in_chans, h, p, w, p))
         x = torch.einsum("nchpwq->nhwpqc", x)
-        x = x.reshape(shape=(imgs.shape[0], h * w, p**2 * 1))
+        x = x.reshape(shape=(imgs.shape[0], h * w, p**2 * self.in_chans))
         return x
 
     def infer_latent(self, x):
@@ -172,16 +173,16 @@ class MAESTER_MODEL(nn.Module):
 
     def unpatchify(self, x):
         """
-        x: (N, L, patch_size**2 *1)
-        imgs: (N, 1, H, W)
+        x: (N, L, patch_size**2 *C)
+        imgs: (N, C, H, W)
         """
         p = self.patch_embed.patch_size[0]
         h = w = int(x.shape[1] ** 0.5)
         assert h * w == x.shape[1]
 
-        x = x.reshape(shape=(x.shape[0], h, w, p, p, 1))
+        x = x.reshape(shape=(x.shape[0], h, w, p, p, self.in_chans))
         x = torch.einsum("nhwpqc->nchpwq", x)
-        imgs = x.reshape(shape=(x.shape[0], 1, h * p, h * p))
+        imgs = x.reshape(shape=(x.shape[0], self.in_chans, h * p, h * p))
         return imgs
 
     def random_masking(self, x, mask_ratio):
