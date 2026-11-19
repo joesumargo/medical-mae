@@ -6,6 +6,7 @@ readme = "README.md"
 requires-python = ">=3.14"
 dependencies = [
     "blosc>=1.11.4",
+    "imsy-htc>=0.1.0",
     "monai>=1.6.1",
     "timm>=1.0.31",
     "torch==2.11.0",
@@ -21,3 +22,6 @@ torchaudio = { index = "pytorch-cu128" }
 [[tool.uv.index]]
 name = "pytorch-cu128"
 url = "https://download.pytorch.org/whl/cu128"
+
+[tool.uv]
+required-environments = ["sys_platform == 'linux' and platform_machine == 'x86_64'"]
