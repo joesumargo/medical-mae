@@ -8,7 +8,7 @@ from medical_mae.data.htc_stream import build_stream_loader
 from medical_mae.utils import set_deterministic
 
 
-def build_dataloader(cfg, rank=0, world_size=1):
+def build_dataloader(cfg, rank=0, world_size=1, images=None):
     """
     Training data loader for the DATASET section of the config.
 
@@ -17,14 +17,16 @@ def build_dataloader(cfg, rank=0, world_size=1):
 
     Returns: (dataloader, sampler). The sampler is None for the htc loader; otherwise call
     `sampler.set_epoch(epoch)` at the start of every epoch.
+
+    images: optional list of image names (e.g. the train split); default all images under DATASET.root.
     """
     loader = cfg.get("loader", "torch")
     if loader == "htc":
-        return build_stream_loader(cfg, rank=rank, world_size=world_size), None
+        return build_stream_loader(cfg, rank=rank, world_size=world_size, images=images), None
     if loader != "torch":
         raise ValueError(f"Unknown loader {loader!r}, expected 'htc' or 'torch'")
 
-    dataset = HeiPorSpectralDataset(cfg)
+    dataset = HeiPorSpectralDataset(cfg, images=images)
     g = torch.Generator()
     g.manual_seed(rank)
 

@@ -91,7 +91,7 @@ def _stream_worker_init(worker_id):
     info.dataset.reseed(seed)
 
 
-def build_stream_loader(cfg, rank=0, world_size=1):
+def build_stream_loader(cfg, rank=0, world_size=1, images=None):
     """
     Builds the htc StreamDataLoader for HeiPorSPECTRAL pretraining.
 
@@ -103,6 +103,7 @@ def build_stream_loader(cfg, rank=0, world_size=1):
     patches_per_image, spatial_aug/spectral_aug
     (and their parameters), batch_size, num_workers, prefetch_factor, epoch_size.
     batch_size must be divisible by num_workers.
+    images: optional list of image names to train on (e.g. the train split); default all images.
     """
     source = cfg.get("source", "L1")
     if source not in ("L1", "raw"):
@@ -117,6 +118,9 @@ def build_stream_loader(cfg, rank=0, world_size=1):
     from htc.tivita.DataPath import DataPath
 
     paths = list(DataPath.iterate(root / "data"))
+    if images is not None:
+        images = set(images)
+        paths = [p for p in paths if p.image_name() in images]
     subjects = cfg.get("subjects")
     if subjects:
         paths = [p for p in paths if p.subject_name in set(subjects)]

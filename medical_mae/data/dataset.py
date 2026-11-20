@@ -1,3 +1,4 @@
+import zlib
 from pathlib import Path
 
 import numpy as np
@@ -7,6 +8,7 @@ from monai.utils import convert_to_tensor
 from torch.utils.data import Dataset
 
 from medical_mae.data.readers import read_blosc_array, read_spec_cube
+from medical_mae.data.split import cube_path, image_name_of
 from medical_mae.data.transforms import build_augs
 
 
@@ -32,11 +34,13 @@ class HeiPorSpectralDataset(Dataset):
             spatial_aug (bool): Random flips and 90 degree rotations (see `transforms.build_spatial_aug`).
             spectral_aug (bool): Random intensity scaling, per-band gain and noise
                 (see `transforms.build_spectral_aug`). The two are independent of each other.
+        images (list[str], optional): Use only these image names (e.g. one split of `data/split.py`,
+            "P086#2021_04_15_09_22_02"). Default: every image found under `root`.
 
     Returns per item: float32 tensor of shape (100, vol_size, vol_size).
     """
 
-    def __init__(self, cfg):
+    def __init__(self, cfg, images=None):
         self.root = Path(cfg["root"])
         self.source = cfg.get("source", "L1")
         self.vol_size = cfg["vol_size"]
@@ -45,7 +49,11 @@ class HeiPorSpectralDataset(Dataset):
         self.scale = cfg.get("scale", 1.0)
         self.spatial_aug, self.spectral_aug = build_augs(cfg)
 
-        if self.source == "L1":
+        if images is not None:
+            if self.source not in ("L1", "raw"):
+                raise ValueError(f"Unknown source {self.source!r}, expected 'L1' or 'raw'")
+            images = [(name.split("#")[0], cube_path(self.root, self.source, name)) for name in images]
+        elif self.source == "L1":
             # PXXX#YYYY_MM_DD_HH_MM_SS.blosc; the folder also holds the colorchecker recordings of
             # the technical validation (0202-00118#*.blosc), which are not animal data
             paths = (self.root / "intermediates" / "preprocessing" / "L1").glob("P*#*.blosc")
@@ -88,12 +96,15 @@ class HeiPorSpectralDataset(Dataset):
 
     def __getitem__(self, idx):
         cube = self._read(idx)
-
-        # Crop before converting so that only the crop is copied to float32
         height, width, _ = cube.shape
         size = self.crop_size
         top = torch.randint(0, height - size + 1, (1,)).item()
         left = torch.randint(0, width - size + 1, (1,)).item()
+        return self._crop(cube, top, left)
+
+    def _crop(self, cube, top, left):
+        # Crop before converting so that only the crop is copied to float32
+        size = self.crop_size
         crop = np.ascontiguousarray(cube[top : top + size, left : left + size], dtype=np.float32)
         sample = torch.from_numpy(crop).permute(2, 0, 1)  # (channels, height, width)
 
@@ -108,3 +119,27 @@ class HeiPorSpectralDataset(Dataset):
             sample = self.spectral_aug(sample)
 
         return convert_to_tensor(sample, track_meta=False).contiguous()
+
+
+class FixedCropDataset(HeiPorSpectralDataset):
+    """
+    Deterministic crops for evaluation: `crops_per_image` crops per image at positions that depend only
+    on `seed` and the image name, without augmentation. Item i is a (crops_per_image, 100, vol_size, vol_size)
+    tensor for image i.
+    """
+
+    def __init__(self, cfg, images, crops_per_image=2, seed=0):
+        super().__init__(dict(cfg, spatial_aug=False, spectral_aug=False), images=images)
+        self.crops_per_image = crops_per_image
+        self.seed = seed
+
+    def __getitem__(self, idx):
+        cube = self._read(idx)
+        height, width, _ = cube.shape
+        size = self.crop_size
+        # stable per image (not per index), so that a crop does not move when the image list changes
+        name = image_name_of(self.path_list[idx], self.source)
+        rng = np.random.default_rng([self.seed, zlib.crc32(name.encode())])
+        tops = rng.integers(0, height - size + 1, self.crops_per_image)
+        lefts = rng.integers(0, width - size + 1, self.crops_per_image)
+        return torch.stack([self._crop(cube, int(t), int(l)) for t, l in zip(tops, lefts)])

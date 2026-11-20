@@ -1,4 +1,4 @@
-from typing import Iterable
+from typing import Callable, Iterable
 
 import torch
 
@@ -13,10 +13,19 @@ def train_one_epoch(
     data_loader: Iterable,
     optimizer: torch.optim.Optimizer,
     mask_ratio: float,
-) -> float:
-    """Runs one epoch of MAE pretraining and returns the mean loss."""
+    step_callback: Callable[[int, float, float], None] | None = None,
+) -> dict:
+    """
+    Runs one epoch of MAE pretraining.
+
+    step_callback(step, loss, grad_norm) is called after every optimizer step (e.g. for step-level logging).
+
+    Returns: {"loss": mean loss, "grad_norm": mean gradient norm (before the step), "steps", "samples"}.
+    """
     step = 0
-    epoch_loss = 0
+    samples = 0
+    epoch_loss = 0.0
+    epoch_grad_norm = 0.0
 
     model.train()
     for batch_data in data_loader:
@@ -26,9 +35,16 @@ def train_one_epoch(
         batch_data = batch_data.cuda(non_blocking=True)
         batch_loss, _, _ = model(batch_data, mask_ratio=mask_ratio)
         batch_loss.backward()
+        # total gradient norm (no clipping with max_norm=inf); identical on all ranks after the DDP all-reduce
+        grad_norm = torch.nn.utils.clip_grad_norm_(model.parameters(), float("inf")).item()
         optimizer.step()
-        epoch_loss += batch_loss.item()
+        loss = batch_loss.item()
+        epoch_loss += loss
+        epoch_grad_norm += grad_norm
+        samples += batch_data.shape[0]
         step += 1
+        if step_callback is not None:
+            step_callback(step, loss, grad_norm)
     if step == 0:
         raise RuntimeError("The data loader returned no batches (fewer images per GPU than batch_size?)")
-    return epoch_loss / step
+    return {"loss": epoch_loss / step, "grad_norm": epoch_grad_norm / step, "steps": step, "samples": samples}

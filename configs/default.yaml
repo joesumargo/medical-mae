@@ -21,6 +21,8 @@ DATASET:
   root: "/mnt/calabash/private/js4299/HeiPorSPECTRAL"  # folder containing data/ and intermediates/
   source: "L1"  # "L1" = intermediates/preprocessing/L1/*.blosc, "raw" = data/subjects/*/*/*_SpecCube.dat
   subjects: null  # e.g. ["P086", "P087"]; null = all 11 subjects
+  # train/test/unseen split (scripts/make_split.py): training uses only the "train" images; null = train on all
+  split_file: "splits/heiporspectral.json"
   vol_size: 80
   crop_size: 80  # region cut from the 480x640 cube, resized to vol_size if different
   l1_normalize: true  # raw only: L1-normalise each pixel spectrum (as the L1 cubes are); if false, use scale: 1.0
@@ -41,3 +43,20 @@ ENGINE:
 OPTIM:  # AdamW
   lr: 1.5e-4
   reg_w: 1.0e-5  # weight decay
+LOGGING:
+  ckpt_every: 50  # save a checkpoint every N epochs (and after the last one); 0 = only after the last one
+  mlflow: true
+  # "databricks" uses DATABRICKS_HOST + DATABRICKS_TOKEN or the DEFAULT profile of ~/.databrickscfg;
+  # "databricks://<profile>" picks another profile. An http(s):// MLflow tracking server works too.
+  tracking_uri: "databricks"
+  experiment: "/Users/joesumargo@gmail.com/medical-mae"  # Databricks workspace path, e.g. "/Users/<your-user>/medical-mae"; null = $MLFLOW_EXPERIMENT_NAME
+  run_name: null  # null = random MLflow name
+  num_samples: 8  # held-out crops (per split) whose reconstructions are logged (images + spectra); 0 = off
+  sample_every: 1  # epochs between sample logs
+  log_every_steps: 50  # step-level loss/grad norm; 0 = off
+  system_metrics: true  # CPU/RAM/GPU utilisation of the rank-0 machine
+EVAL:  # held-out evaluation on the test and unseen splits (needs DATASET.split_file)
+  every: 1  # epochs between evaluations; 0 = off
+  images_per_split: 128  # images per split, evenly spread over the split; null = all
+  crops_per_image: 2  # fixed crops per image, read once and kept in memory (float16)
+  batch_size: 64
