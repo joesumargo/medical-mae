@@ -1,11 +1,11 @@
 MODEL:
-  img_size: 80
+  img_size: 480
   in_chans: 100  # HeiPorSPECTRAL spectral channels
   patch_size: 5
   embed_dim: 192
   depth: 14
   num_heads: 1
-  decoder_embed_dim: 128
+  decoder_embed_dim: 512
   decoder_depth: 7
   decoder_num_heads: 8
   mlp_ratio: 2.0
@@ -23,7 +23,7 @@ DATASET:
   subjects: null  # e.g. ["P086", "P087"]; null = all 11 subjects
   # train/test/unseen split (scripts/make_split.py): training uses only the "train" images; null = train on all
   split_file: "splits/heiporspectral.json"
-  vol_size: 80
+  vol_size: 480
   crop_size: 80  # region cut from the 480x640 cube, resized to vol_size if different
   l1_normalize: true  # raw only: L1-normalise each pixel spectrum (as the L1 cubes are); if false, use scale: 1.0
   scale: 100.0  # L1-normalised spectra sum to 1 over 100 channels -> mean value 1
@@ -37,7 +37,7 @@ DATASET:
   spectral_band_scale: 0.05  # per-band factor in [0.95, 1.05]
   spectral_noise_std: 0.02  # relative to the scaled data (mean 1)
   num_workers: 8
-  batch_size: 32  # htc loader: must be divisible by num_workers
+  batch_size: 64  # htc loader: must be divisible by num_workers
 ENGINE:
   epoch: 2800
 OPTIM:  # AdamW
