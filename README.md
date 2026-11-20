@@ -101,6 +101,35 @@ DATA_ROOT=/local/HeiPorSPECTRAL docker compose run --rm train  # data elsewhere 
 
 The image contains no `.git`, so the MLflow `git` tags, the `git diff` artifact and the `uv.lock` artifact are not logged.
 
+### With hare
+
+On our GPU machines Docker is only reachable through hare, which has no `compose`, so the
+same setup is spelled out with `hare build` / `hare run`:
+
+```bash
+hare build -t $USER/medical-mae:latest .
+hare reserve $PWD/outputs   # once; outputs/ is on scratch storage (lasts 28 days, renew with hare extend)
+
+hare run -d --name mae-train --gpus '"device=0,1,2"' -u $(id -u):$(id -g) --shm-size 32g --env-file .env \
+  -v /mnt/calabash/private/$USER:/mnt/calabash/private/$USER:ro \
+  -v $PWD/outputs:/app/outputs \
+  $USER/medical-mae:latest --gpus 0,1,2
+hare logs -f mae-train
+```
+
+- Image names must start with your username.
+- The configs are baked into the image (unlike with compose, mounting `configs/` would need another reservation): after
+  editing one, re-run `hare build`, which only takes seconds since the dependencies are cached.
+- The dataset is mounted through its parent folder: hare only mounts private data folders that are not world-executable,
+  and `HeiPorSPECTRAL` itself is `drwxrwxr-x`. It is mounted at the same path, so `DATASET.root` is unchanged.
+- `--gpus '"device=..."'` picks the host GPUs (as in `hare gpus`); inside the container they are renumbered from 0,
+  so `train.py --gpus` then counts 0, 1, 2, ...
+- hare has no `--ipc host`; `--shm-size` gives the data loaders and NCCL their shared memory.
+- Run long jobs with `-d`. The hare client disconnects (`<<no contact with flamed>>`) after about 20 s without output,
+  e.g. while building the image or loading the evaluation crops, but the build or container carries on; check with
+  `hare images` / `hare ps`.
+- To resume, pass `--resume outputs/<run>/checkpoints/latest.pt` (a path inside the container).
+
 ### Arguments
 
 | Argument | Default | Meaning |

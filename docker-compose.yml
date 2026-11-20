@@ -1,3 +1,4 @@
+# For machines with plain Docker access. On hare-managed machines use the `hare` commands in the README instead.
 # Usage:
 #   docker compose build
 #   docker compose run --rm train                       # single GPU (--gpus 0)
@@ -11,9 +12,6 @@ services:
     env_file:
       - path: .env
         required: false
-    environment:
-      PATH_HTC_RESULTS: /app/outputs/htc_results
-      HOME: /tmp  # writable home for the non-root user (mlflow, torch caches)
     # Run as your own user so that outputs/ is not owned by root: `export HOST_UID=$(id -u) HOST_GID=$(id -g)`
     user: "${HOST_UID:-1000}:${HOST_GID:-1000}"
     volumes:
