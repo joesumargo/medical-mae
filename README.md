@@ -97,38 +97,54 @@ export HOST_UID=$(id -u) HOST_GID=$(id -g)  # outputs/ owned by you, not root
 docker compose build
 docker compose run --rm train --gpus 0,1,2
 DATA_ROOT=/local/HeiPorSPECTRAL docker compose run --rm train  # data elsewhere (set DATASET.root to match)
+OUTPUT_DIR=/scratch/$USER/mae-runs docker compose run --rm train  # run folders elsewhere (default ./outputs)
 ```
 
 The image contains no `.git`, so the MLflow `git` tags, the `git diff` artifact and the `uv.lock` artifact are not logged.
 
 ### With hare
 
-On our GPU machines Docker is only reachable through hare, which has no `compose`, so the
-same setup is spelled out with `hare build` / `hare run`:
+On our GPU machines Docker is only reachable through hare, which has no `compose`. hare also only mounts a host
+folder read/write if it is in your home directory or reserved with `hare reserve` (scratch storage such as
+`/mnt/fast0`, reservations last 28 days). [scripts/hare_train.sh](scripts/hare_train.sh) takes care of both:
 
 ```bash
-hare build -t $USER/medical-mae:latest .
-hare reserve $PWD/outputs   # once; outputs/ is on scratch storage (lasts 28 days, renew with hare extend)
+hare build -t $USER/medical-mae:latest .   # after every code or config change (seconds, dependencies are cached)
 
-hare run -d --name mae-train --gpus '"device=0,1,2"' -u $(id -u):$(id -g) --shm-size 32g --env-file .env \
-  -v /mnt/calabash/private/$USER:/mnt/calabash/private/$USER:ro \
-  -v $PWD/outputs:/app/outputs \
-  $USER/medical-mae:latest --gpus 0,1,2
+scripts/hare_train.sh                                                   # GPU 0, run folders in ./outputs
+GPUS=0,1,2 OUTPUT_DIR=/mnt/fast0/$USER/mae-runs scripts/hare_train.sh   # any reserved / reservable folder
+GPUS=0,1 OUTPUT_DIR=/mnt/fast0/$USER/mae-runs scripts/hare_train.sh --resume /mnt/fast0/$USER/mae-runs/<run>/checkpoints/latest.pt
 hare logs -f mae-train
+hare rm mae-train   # before starting the next one with the same NAME
 ```
 
+The script:
+
+- reserves `OUTPUT_DIR` if no reservation covers it yet, and otherwise renews the covering reservation to the full
+  28 days so that it does not run out during a long training (renew it by hand with `hare extend <dir>` for runs
+  longer than that). Folders in your home directory need no reservation;
+- mounts `OUTPUT_DIR` as the container's `--output_dir` (`/app/outputs`) and passes its host path as `HOST_OUTPUT_DIR`,
+  so the printed output folder, checkpoint paths and the MLflow `output_dir` tag show the host path;
+- translates a host path given to `--resume` (it must be inside `OUTPUT_DIR`);
+- takes further `train.py` arguments as they are, and the settings `GPUS`, `OUTPUT_DIR`, `DATA_MOUNT`, `NAME`, `IMAGE`
+  and `SHM_SIZE` from the environment (see the top of the script).
+
+`train.py` checks at start-up that it can write to `--output_dir`, so a missing reservation or mount fails at once
+instead of at the first checkpoint.
+
+Details:
+
 - Image names must start with your username.
-- The configs are baked into the image (unlike with compose, mounting `configs/` would need another reservation): after
-  editing one, re-run `hare build`, which only takes seconds since the dependencies are cached.
+- The configs are baked into the image (mounting `configs/` would need another reservation), hence the rebuild after
+  editing one.
 - The dataset is mounted through its parent folder: hare only mounts private data folders that are not world-executable,
   and `HeiPorSPECTRAL` itself is `drwxrwxr-x`. It is mounted at the same path, so `DATASET.root` is unchanged.
-- `--gpus '"device=..."'` picks the host GPUs (as in `hare gpus`); inside the container they are renumbered from 0,
-  so `train.py --gpus` then counts 0, 1, 2, ...
+- `GPUS` are host GPU ids (as in `hare gpus`); inside the container they are renumbered from 0, which the script
+  passes on as `train.py --gpus 0,1,...`.
 - hare has no `--ipc host`; `--shm-size` gives the data loaders and NCCL their shared memory.
-- Run long jobs with `-d`. The hare client disconnects (`<<no contact with flamed>>`) after about 20 s without output,
+- The containers run detached. The hare client disconnects (`<<no contact with flamed>>`) after about 20 s without output,
   e.g. while building the image or loading the evaluation crops, but the build or container carries on; check with
   `hare images` / `hare ps`.
-- To resume, pass `--resume outputs/<run>/checkpoints/latest.pt` (a path inside the container).
 
 ### Arguments
 

@@ -254,8 +254,22 @@ class Tracker:
             if self.active:
                 import mlflow
 
-                self._safe(mlflow.set_tag, "output_dir", str(self.run_dir.resolve()))
-        print(f"Output folder: {self.run_dir}", flush=True)
+                self._safe(mlflow.set_tag, "output_dir", self._host_path(self.run_dir))
+        print(f"Output folder: {self._host_path(self.run_dir)}", flush=True)
+
+    def _host_path(self, path):
+        """
+        Where `path` (inside --output_dir) is on the host. In a container --output_dir is a mount, e.g.
+        /app/outputs, and $HOST_OUTPUT_DIR (set by scripts/hare_train.sh / docker-compose.yml) is its host folder.
+        """
+        path = Path(path).resolve()
+        host_root = os.environ.get("HOST_OUTPUT_DIR")
+        if host_root:
+            try:
+                return str(Path(host_root) / path.relative_to(Path(self.args.output_dir).resolve()))
+            except ValueError:
+                pass
+        return str(path)
 
     def _start_mlflow(self, world_size, resume_run_id, resume_epoch):
         """Returns the run name."""
@@ -400,7 +414,7 @@ class Tracker:
         buf = io.BytesIO()
         torch.save(state, buf)  # serialise now, before the weights change in the next step
         path.write_bytes(buf.getbuffer())
-        print("Saving checkpoint:", path, flush=True)
+        print("Saving checkpoint:", self._host_path(path), flush=True)
 
         def _upload():
             if self.active:

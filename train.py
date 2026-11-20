@@ -1,6 +1,7 @@
 import argparse
 import os
 import socket
+import tempfile
 import time
 
 from dotenv import dotenv_values
@@ -223,10 +224,23 @@ def train(rank, world_size, cfg, args, ckpt=None):
     print(f"From Rank: {rank}, ==> Training finished!")
 
 
+def check_output_dir(output_dir):
+    """Fails at start-up, not at the first checkpoint, if checkpoints cannot be written to `output_dir`."""
+    try:
+        os.makedirs(output_dir, exist_ok=True)
+        with tempfile.TemporaryFile(dir=output_dir):
+            pass
+    except OSError as e:
+        raise SystemExit(
+            f"Cannot write to --output_dir {output_dir} ({e}). On hare machines the host folder must be reserved "
+            "(`hare reserve <dir>`) and mounted read/write; scripts/hare_train.sh does both."
+        ) from e
+
+
 def main():
     print("Starting...", flush=True)
     args = parse_args()
-    os.makedirs(args.output_dir, exist_ok=True)
+    check_output_dir(args.output_dir)
     gpus = resolve_gpus(args.gpus)
     port = args.port or find_free_port()
     print(f"Training on GPUs {','.join(gpus)} (port {port})", flush=True)

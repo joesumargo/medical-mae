@@ -12,12 +12,15 @@ services:
     env_file:
       - path: .env
         required: false
+    environment:
+      HOST_OUTPUT_DIR: ${OUTPUT_DIR:-${PWD}/outputs}  # host path of /app/outputs, for the printed paths and the MLflow tag
     # Run as your own user so that outputs/ is not owned by root: `export HOST_UID=$(id -u) HOST_GID=$(id -g)`
     user: "${HOST_UID:-1000}:${HOST_GID:-1000}"
     volumes:
       # Dataset, mounted read-only at the same path as on the host so that DATASET.root in the config still matches
       - ${DATA_ROOT:-/mnt/calabash/private/js4299/HeiPorSPECTRAL}:${DATA_ROOT:-/mnt/calabash/private/js4299/HeiPorSPECTRAL}:ro
-      - ./outputs:/app/outputs
+      # Run folders; OUTPUT_DIR picks another host folder (default ./outputs)
+      - ${OUTPUT_DIR:-./outputs}:/app/outputs
       - ./configs:/app/configs:ro  # edit configs without rebuilding
     # DataLoader workers, the htc shared buffers and NCCL all use shared memory; Docker's default 64 MB is far too small
     ipc: host
