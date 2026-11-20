@@ -1,46 +1,22 @@
 import os
-from typing import Dict
+import random
 
+import numpy as np
 import torch
 import yaml
-import numpy as np
 
 
-class PluginManager:
-    """
-    Plugin manager for MAESTER, which is used to register and get plugins.
-
-    Code is adopted from https://gist.github.com/mepcotterell/6004997
-    """
-
-    def __init__(self):
-        self.plugin_container: Dict[str : Dict[str:object]] = {}  # type: ignore
-
-    def register_plugin(
-        self, plugin_type: str, plugin_name: str, plugin_object: object
-    ):
-        if plugin_type not in self.plugin_container:
-            self.plugin_container[plugin_type] = {}
-
-        self.plugin_container[plugin_type][plugin_name] = plugin_object
-
-    def get(self, plugin_type: str, plugin_name: str):
-        return self.plugin_container[plugin_type][plugin_name]
+def set_deterministic(seed=42):
+    """Seeds python, numpy and torch (all devices)."""
+    torch.backends.cudnn.deterministic = True
+    random.seed(seed)
+    np.random.seed(seed)
+    torch.manual_seed(seed)
+    torch.cuda.manual_seed_all(seed)
+    torch.backends.cudnn.benchmark = True
 
 
-def register_plugin(plugin_type: str, plugin_name: str):
-    def decorator(cls):
-        plugin_manager.register_plugin(plugin_type, plugin_name, cls)
-        return cls
-
-    return decorator
-
-
-def get_plugin(plugin_type: str, plugin_name: str):
-    return plugin_manager.get(plugin_type, plugin_name)
-
-
-def read_yaml(path) -> Dict:
+def read_yaml(path) -> dict:
     """
     Helper function to read yaml file
     """
@@ -104,5 +80,3 @@ def get_2d_sincos_pos_embed(embed_dim, grid_size, cls_token=False):
         pos_embed = np.concatenate([np.zeros([1, embed_dim]), pos_embed], axis=0)
     return pos_embed
 
-
-plugin_manager = PluginManager()

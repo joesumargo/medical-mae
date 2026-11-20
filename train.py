@@ -1,103 +1,122 @@
-import os
-import torch.distributed as dist
-import torch.utils.data.distributed
-from model import *
-from dataset import *  # registers the dataset and transform plugins
-import numpy
-import random
 import argparse
-from torch.utils.data import DataLoader
-from monai.data.utils import set_rnd
-from torch.utils.data.distributed import DistributedSampler
-from pretrain_engine import set_deterministic
-from utils import get_plugin, read_yaml, save_checkpoint
+import os
+import socket
+
+import torch
+import torch.distributed as dist
+import torch.multiprocessing as mp
+
+from medical_mae.data import build_dataloader
+from medical_mae.engine import build_optimizer, train_one_epoch
+from medical_mae.models import build_model
+from medical_mae.utils import read_yaml, save_checkpoint, set_deterministic
 
 
-parser = argparse.ArgumentParser(description="MAESTER Training")
-parser.add_argument("--model_config_dir", default="./configs", type=str)
-parser.add_argument("--model_config_name", default="default.yaml", type=str)
-parser.add_argument("--dist_backend", default="nccl", type=str, help="")
-parser.add_argument("--world_size", default=2, type=int, help="")
-parser.add_argument("--init_method", default="tcp://127.0.0.1:56079", type=str, help="")
-parser.add_argument("--logdir", default="./checkpoints", type=str, help="log directory")
-
-print("Starting...", flush=True)
-args = parser.parse_args()
-os.makedirs(args.logdir, exist_ok=True)
-set_deterministic()
-cfg = read_yaml(os.path.join(args.model_config_dir, args.model_config_name))
-print("model_config:", cfg, flush=True)
-
-ngpus_per_node = torch.cuda.device_count()
-# default to 0 so that a single process also runs outside of SLURM (with --world_size 1)
-current_device = local_rank = int(os.environ.get("SLURM_LOCALID", 0))
-rank = int(os.environ.get("SLURM_NODEID", 0)) * ngpus_per_node + local_rank
-torch.cuda.set_device(local_rank)  # device index is per node, the rank is global
-
-dist.init_process_group(
-    backend=args.dist_backend,
-    init_method=args.init_method,
-    world_size=args.world_size,
-    rank=rank,
-)
-print(f"From Rank: {rank}, ==> Process group ready!", flush=True)
-print(f"From Rank: {rank}, ==> Building model..")
-model = get_plugin("model", cfg["MODEL"]["name"])(cfg["MODEL"]).cuda()
-
-model = torch.nn.parallel.DistributedDataParallel(model, device_ids=[current_device])
-model.embed_dim = cfg["MODEL"]["embed_dim"]
-# all ranks share the seed up to here so that they start from identical weights;
-# from now on each rank needs its own random stream (e.g. for the masking noise)
-set_deterministic(42 + rank)
-print(f"From Rank: {rank}, ==> Model ready!", flush=True)
-print(f"From Rank: {rank}, ==> Preparing data..")
-
-dataset = get_plugin("dataset", cfg["DATASET"]["name"])(cfg["DATASET"])
+def parse_args():
+    parser = argparse.ArgumentParser(description="MAESTER Training")
+    parser.add_argument("--model_config_dir", default="./configs", type=str)
+    parser.add_argument("--model_config_name", default="default.yaml", type=str)
+    parser.add_argument(
+        "--gpus",
+        default="0",
+        type=str,
+        help="Comma-separated GPU ids to train on, e.g. 0,1,2 (one process per GPU, as numbered by nvidia-smi)",
+    )
+    parser.add_argument("--port", default=None, type=int, help="Port for torch.distributed (default: a free port)")
+    parser.add_argument("--dist_backend", default="nccl", type=str)
+    parser.add_argument("--logdir", default="./checkpoints", type=str, help="log directory")
+    return parser.parse_args()
 
 
-# deterministic behaviour: each worker gets its own seed (derived from the generator below),
-# otherwise all workers would draw the same random crops
-def seed_worker(worker_id):
-    seed = torch.initial_seed() % 2**32
-    set_deterministic(seed)
-    # MONAI transforms keep their own random state, which is copied to every worker on fork
-    set_rnd(torch.utils.data.get_worker_info().dataset, seed)
+def resolve_gpus(gpus_arg):
+    """GPU ids as given on the command line, mapped through an existing CUDA_VISIBLE_DEVICES if set."""
+    gpus = [g.strip() for g in gpus_arg.split(",") if g.strip()]
+    if not gpus:
+        raise ValueError("--gpus must name at least one GPU, e.g. --gpus 0")
+    if len(set(gpus)) != len(gpus):
+        raise ValueError(f"--gpus contains duplicates: {gpus_arg}")
+    visible = os.environ.get("CUDA_VISIBLE_DEVICES")
+    if visible:
+        visible = [v.strip() for v in visible.split(",")]
+        gpus = [visible[int(g)] for g in gpus]
+    return gpus
 
 
-g = torch.Generator()
-g.manual_seed(rank)
-
-num_workers = cfg["DATASET"]["num_workers"]
-sampler = DistributedSampler(dataset, shuffle=True, drop_last=True)
-dataloader = DataLoader(
-    dataset,
-    batch_size=cfg["DATASET"]["batch_size"],
-    sampler=sampler,
-    num_workers=num_workers,
-    pin_memory=True,
-    drop_last=True,
-    persistent_workers=num_workers > 0,
-    # Python 3.14 defaults to forkserver, which would re-import this script in every worker
-    multiprocessing_context="fork" if num_workers > 0 else None,
-    worker_init_fn=seed_worker,
-    generator=g,
-)
-
-optimizer = get_plugin("optim", cfg["OPTIM"]["name"])(model, cfg["OPTIM"])
-
-print(f"From Rank: {rank}, ==> Data ready!")
-engine_func = get_plugin("engine", cfg["ENGINE"]["name"])
+def find_free_port():
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
 
 
-try:
+def main_worker(rank, gpus, port, args):
+    """Training process for one GPU. `rank` is the index into `gpus`."""
+    # Each process only sees its own GPU (as cuda:0); this must happen before CUDA is initialised
+    os.environ["CUDA_VISIBLE_DEVICES"] = gpus[rank]
+    world_size = len(gpus)
+    torch.cuda.set_device(0)
+
+    set_deterministic()
+    cfg = read_yaml(os.path.join(args.model_config_dir, args.model_config_name))
+    if rank == 0:
+        print("model_config:", cfg, flush=True)
+
+    dist.init_process_group(
+        backend=args.dist_backend,
+        init_method=f"tcp://127.0.0.1:{port}",
+        world_size=world_size,
+        rank=rank,
+    )
+    try:
+        train(rank, world_size, cfg, args)
+    finally:
+        dist.destroy_process_group()
+
+
+def train(rank, world_size, cfg, args):
+    gpu_uuid = torch.cuda.get_device_properties(0).uuid
+    print(f"From Rank: {rank}, ==> Process group ready! (GPU {os.environ['CUDA_VISIBLE_DEVICES']}, GPU-{gpu_uuid})", flush=True)
+    print(f"From Rank: {rank}, ==> Building model..")
+    model = build_model(cfg["MODEL"]).cuda()
+
+    model = torch.nn.parallel.DistributedDataParallel(model, device_ids=[0])
+    model.embed_dim = cfg["MODEL"]["embed_dim"]
+    # all ranks share the seed up to here so that they start from identical weights;
+    # from now on each rank needs its own random stream (e.g. for the masking noise)
+    set_deterministic(42 + rank)
+    print(f"From Rank: {rank}, ==> Model ready!", flush=True)
+    print(f"From Rank: {rank}, ==> Preparing data..")
+
+    dataloader, sampler = build_dataloader(cfg["DATASET"], rank=rank, world_size=world_size)
+    optimizer = build_optimizer(model, cfg["OPTIM"])
+    print(f"From Rank: {rank}, ==> Data ready!")
+
     for epoch in range(cfg["ENGINE"]["epoch"]):
-        sampler.set_epoch(epoch)  # reshuffle the images every epoch
-        epoch_loss = engine_func(model, dataloader, optimizer, cfg)
+        if sampler is not None:
+            sampler.set_epoch(epoch)  # reshuffle the images every epoch
+        epoch_loss = train_one_epoch(model, dataloader, optimizer, mask_ratio=cfg["MODEL"]["mask_ratio"])
         if rank == 0:
             print(f"Epoch {epoch}: loss {epoch_loss:.6f}", flush=True)
         if rank == 0 and (epoch + 1) % 50 == 0:
             state_dict = model.module.state_dict()
             save_checkpoint(args.logdir, state_dict, name="latest.pt")
     print(f"From Rank: {rank}, ==> Training finished!")
-finally:
-    dist.destroy_process_group()
+
+
+def main():
+    print("Starting...", flush=True)
+    args = parse_args()
+    os.makedirs(args.logdir, exist_ok=True)
+    gpus = resolve_gpus(args.gpus)
+    port = args.port or find_free_port()
+    print(f"Training on GPUs {','.join(gpus)} (port {port})", flush=True)
+
+    if len(gpus) == 1:
+        # no extra process needed; easier to debug
+        main_worker(0, gpus, port, args)
+    else:
+        # one fresh process per GPU ("spawn", so that no CUDA state is inherited)
+        mp.spawn(main_worker, args=(gpus, port, args), nprocs=len(gpus), join=True)
+
+
+if __name__ == "__main__":
+    main()

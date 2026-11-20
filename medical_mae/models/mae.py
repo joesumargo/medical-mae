@@ -4,30 +4,28 @@ from functools import partial
 import torch
 import torch.nn as nn
 from timm.models.vision_transformer import PatchEmbed, Block
-from utils import get_2d_sincos_pos_embed, get_plugin, register_plugin
+from medical_mae.utils import get_2d_sincos_pos_embed
 
 
-@register_plugin('model', "MAESTER")
-def model_config(cfg):
-    img_size = cfg["img_size"]
-    patch_size = cfg["patch_size"]
-    print("img_size and patch_size configed")
-    model = MAESTER_MODEL(
-        img_size=img_size, 
+def build_model(cfg):
+    """Builds the MAESTER model from the MODEL section of the config."""
+    return MAESTER(
+        img_size=cfg["img_size"],
         in_chans=cfg.get("in_chans", 1),
-        patch_size=patch_size, 
-        embed_dim=cfg["embed_dim"], 
-        depth=cfg["depth"], 
+        patch_size=cfg["patch_size"],
+        embed_dim=cfg["embed_dim"],
+        depth=cfg["depth"],
         num_heads=cfg["num_heads"],
-        decoder_embed_dim=cfg["decoder_embed_dim"], 
+        decoder_embed_dim=cfg["decoder_embed_dim"],
         decoder_depth=cfg["decoder_depth"],
         decoder_num_heads=cfg["decoder_num_heads"],
         mlp_ratio=cfg["mlp_ratio"],
-        pos_encode_w = cfg["pos_encode_w"],
-        norm_layer=partial(nn.LayerNorm, eps=1e-6))
-    return model
+        pos_encode_w=cfg["pos_encode_w"],
+        norm_layer=partial(nn.LayerNorm, eps=1e-6),
+    )
 
-class MAESTER_MODEL(nn.Module):
+
+class MAESTER(nn.Module):
     """Masked Autoencoder with VisionTransformer backbone"""
 
     def __init__(
@@ -53,8 +51,6 @@ class MAESTER_MODEL(nn.Module):
 
         self.embed_dim = embed_dim
         self.pos_encode_w = pos_encode_w
-        print("img_size:", img_size)
-        print("patch_size:", patch_size)
     
 
         self.in_chans = in_chans

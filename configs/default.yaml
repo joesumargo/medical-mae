@@ -1,9 +1,7 @@
 MODEL:
-  name: "MAESTER"
   img_size: 80
   in_chans: 100  # HeiPorSPECTRAL spectral channels
   patch_size: 5
-  embed: 192
   embed_dim: 192
   depth: 14
   num_heads: 1
@@ -15,16 +13,21 @@ MODEL:
   pos_encode_w: 0.08
   central_patch: 4
 DATASET:
-  name: "HeiPorSpectralDataset"
-  root: "../dataset/HeiPorSPECTRAL"  # folder containing data/ and intermediates/
+  # "htc": streaming loader built on imsy-htc (many crops per cube read, shared pinned buffers)
+  # "torch": plain DataLoader over HeiPorSpectralDataset (one crop per cube read)
+  loader: "htc"
+  patches_per_image: 16  # htc loader: crops taken from each cube that is read
+  # epoch_size: null  # htc loader: crops per rank and epoch; default = ceil(images / GPUs) * patches_per_image
+  root: "/mnt/calabash/private/js4299/HeiPorSPECTRAL"  # folder containing data/ and intermediates/
   source: "L1"  # "L1" = intermediates/preprocessing/L1/*.blosc, "raw" = data/subjects/*/*/*_SpecCube.dat
   subjects: null  # e.g. ["P086", "P087"]; null = all 11 subjects
   vol_size: 80
   crop_size: 80  # region cut from the 480x640 cube, resized to vol_size if different
+  l1_normalize: true  # raw only: L1-normalise each pixel spectrum (as the L1 cubes are); if false, use scale: 1.0
   scale: 100.0  # L1-normalised spectra sum to 1 over 100 channels -> mean value 1
-  spatial_aug: "hsiSpatialAug"  # flips + 90 degree rotations; null to disable
+  spatial_aug: true  # flips + 90 degree rotations
   spatial_prob: 0.5
-  spectral_aug: "hsiSpectralAug"  # intensity scaling, per-band gain jitter, noise; null to disable
+  spectral_aug: true  # intensity scaling, per-band gain jitter, noise
   spectral_prob: 0.5
   spectral_scale: 0.1  # global intensity factor in [0.9, 1.1]
   # NOTE: per-band gain breaks L1 normalisation (a pixel's spectrum no longer sums to `scale`).
@@ -32,11 +35,9 @@ DATASET:
   spectral_band_scale: 0.05  # per-band factor in [0.95, 1.05]
   spectral_noise_std: 0.02  # relative to the scaled data (mean 1)
   num_workers: 8
-  batch_size: 32
+  batch_size: 32  # htc loader: must be divisible by num_workers
 ENGINE:
-  name: "train_engine"
   epoch: 2800
-OPTIM:
-  name: "adamw"
+OPTIM:  # AdamW
   lr: 1.5e-4
-  reg_w: 1.0e-5
+  reg_w: 1.0e-5  # weight decay
