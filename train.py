@@ -3,10 +3,18 @@ import os
 import socket
 import time
 
+from dotenv import dotenv_values
+
+# Credentials etc. from .env next to this script (see .env.template); the shell environment wins and empty
+# entries are skipped. Loaded before the other imports (some read the environment on import, e.g. mlflow)
+# and before the GPU processes are started, so they inherit it.
+for _key, _value in dotenv_values(os.path.join(os.path.dirname(os.path.abspath(__file__)), ".env")).items():
+    if _value and _key not in os.environ:
+        os.environ[_key] = _value
+
 import torch
 import torch.distributed as dist
 import torch.multiprocessing as mp
-from dotenv import dotenv_values
 
 from medical_mae.data import build_dataloader, load_split
 from medical_mae.engine import build_eval_cache, build_optimizer, evaluate, select_images, train_one_epoch
@@ -217,12 +225,6 @@ def train(rank, world_size, cfg, args, ckpt=None):
 
 def main():
     print("Starting...", flush=True)
-    # credentials etc. from .env next to this script (see .env.template); the shell environment wins and
-    # empty entries are skipped. Loaded before the GPU processes are started, so they inherit it.
-    env_file = os.path.join(os.path.dirname(os.path.abspath(__file__)), ".env")
-    for key, value in dotenv_values(env_file).items():
-        if value and key not in os.environ:
-            os.environ[key] = value
     args = parse_args()
     os.makedirs(args.output_dir, exist_ok=True)
     gpus = resolve_gpus(args.gpus)

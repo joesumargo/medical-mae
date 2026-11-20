@@ -15,6 +15,7 @@ import time
 import traceback
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from urllib.parse import urlparse
 
 import numpy as np
 import torch
@@ -260,7 +261,14 @@ class Tracker:
         """Returns the run name."""
         import mlflow
 
-        mlflow.set_tracking_uri(self.log_cfg.get("tracking_uri") or "databricks")
+        tracking_uri = self.log_cfg.get("tracking_uri") or "databricks"
+        host = os.environ.get("DATABRICKS_HOST", "")
+        if tracking_uri.startswith("databricks") and urlparse(host).path.strip("/"):
+            u = urlparse(host)
+            raise ValueError(
+                f"DATABRICKS_HOST must be the workspace URL only ({u.scheme}://{u.netloc}), not a page in it: {host}"
+            )
+        mlflow.set_tracking_uri(tracking_uri)
         experiment = self.log_cfg.get("experiment") or os.environ.get("MLFLOW_EXPERIMENT_NAME")
         if not experiment:
             raise ValueError(
