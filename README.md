@@ -86,6 +86,21 @@ uv run python train.py --gpus 0,1,2  # three GPUs
 `batch_size` in the config is per GPU, so three GPUs train with three times the total batch size.
 If `CUDA_VISIBLE_DEVICES` is already set (e.g. by a job scheduler), the ids passed to `--gpus` index into it.
 
+### With Docker
+
+Needs the NVIDIA driver and the [NVIDIA Container Toolkit](https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/) on the host.
+The container gets `.env`, mounts the dataset read-only at the same path (so `DATASET.root` still matches),
+and mounts `./outputs` and `./configs`. Any arguments after `train` go to `train.py`:
+
+```bash
+export HOST_UID=$(id -u) HOST_GID=$(id -g)  # outputs/ owned by you, not root
+docker compose build
+docker compose run --rm train --gpus 0,1,2
+DATA_ROOT=/local/HeiPorSPECTRAL docker compose run --rm train  # data elsewhere (set DATASET.root to match)
+```
+
+The image contains no `.git`, so the MLflow `git` tags, the `git diff` artifact and the `uv.lock` artifact are not logged.
+
 ### Arguments
 
 | Argument | Default | Meaning |

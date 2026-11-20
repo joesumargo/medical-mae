@@ -1,0 +1,32 @@
+# Usage:
+#   docker compose build
+#   docker compose run --rm train                       # single GPU (--gpus 0)
+#   docker compose run --rm train --gpus 0,1,2          # any train.py arguments
+#   docker compose run --rm train --gpus 0,1 --resume outputs/<run>/checkpoints/latest.pt
+services:
+  train:
+    build: .
+    image: medical-mae:latest
+    # Databricks / MLflow credentials etc. (see .env.template)
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      PATH_HTC_RESULTS: /app/outputs/htc_results
+      HOME: /tmp  # writable home for the non-root user (mlflow, torch caches)
+    # Run as your own user so that outputs/ is not owned by root: `export HOST_UID=$(id -u) HOST_GID=$(id -g)`
+    user: "${HOST_UID:-1000}:${HOST_GID:-1000}"
+    volumes:
+      # Dataset, mounted read-only at the same path as on the host so that DATASET.root in the config still matches
+      - ${DATA_ROOT:-/mnt/calabash/private/js4299/HeiPorSPECTRAL}:${DATA_ROOT:-/mnt/calabash/private/js4299/HeiPorSPECTRAL}:ro
+      - ./outputs:/app/outputs
+      - ./configs:/app/configs:ro  # edit configs without rebuilding
+    # DataLoader workers, the htc shared buffers and NCCL all use shared memory; Docker's default 64 MB is far too small
+    ipc: host
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: all
+              capabilities: [gpu]
