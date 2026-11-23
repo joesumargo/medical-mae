@@ -218,3 +218,8 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# Training outputs (checkpoints are also kept in MLflow)
+outputs/
+checkpoints/
+mlruns/

@@ -1,0 +1,31 @@
+[project]
+name = "medical-mae"
+version = "0.1.0"
+description = "Add your description here"
+readme = "README.md"
+requires-python = ">=3.14"
+dependencies = [
+    "blosc>=1.11.4",
+    "imsy-htc>=0.1.0",
+    "mlflow-skinny>=3.6",
+    "monai>=1.6.1",
+    "nvidia-ml-py>=13.615.71",
+    "python-dotenv>=1.2.4",
+    "timm>=1.0.31",
+    "torch==2.11.0",
+    "torchaudio>=2.11.0",
+    "torchvision>=0.26.0",
+]
+
+[tool.uv.sources]
+torch = { index = "pytorch-cu128" }
+torchvision = { index = "pytorch-cu128" }
+torchaudio = { index = "pytorch-cu128" }
+
+[[tool.uv.index]]
+name = "pytorch-cu128"
+url = "https://download.pytorch.org/whl/cu128"
+explicit = true
+
+[tool.uv]
+required-environments = ["sys_platform == 'linux' and platform_machine == 'x86_64'"]
