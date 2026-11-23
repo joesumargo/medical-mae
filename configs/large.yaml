@@ -1,0 +1,8 @@
+# 480x480 inputs with a wider decoder; everything else as in default.yaml
+_base_: default.yaml
+MODEL:
+  img_size: 480
+  decoder_embed_dim: 512
+DATASET:
+  vol_size: 480
+  batch_size: 64  # htc loader: must be divisible by num_workers

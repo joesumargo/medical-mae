@@ -76,6 +76,17 @@ for ongoing comparisons, since runs with different splits are not comparable.
 
 All settings come from a YAML config (default: `configs/default.yaml`). Every run gets its own folder in `--output_dir` (see Output).
 
+A config can start from another one with a top-level `_base_` (path relative to the config's folder) and list only
+what differs; nested sections are merged key by key. [configs/large.yaml](configs/large.yaml) is an example:
+
+```yaml
+_base_: default.yaml
+MODEL: {img_size: 480, decoder_embed_dim: 512}
+```
+
+Pick a config with `--model_config_name large.yaml` (or `CONFIG=large` with hare, see below). The run folder and MLflow
+get the fully merged config.
+
 Pick the GPUs with `--gpus` (ids as shown by `nvidia-smi`). One training process is started per GPU:
 
 ```bash
@@ -109,13 +120,14 @@ folder read/write if it is in your home directory or reserved with `hare reserve
 `/mnt/fast0`, reservations last 28 days). [scripts/hare_train.sh](scripts/hare_train.sh) takes care of both:
 
 ```bash
-hare build -t $USER/medical-mae:latest .   # after every code or config change (seconds, dependencies are cached)
+hare build -t $USER/medical-mae:latest .   # after every code change (seconds, dependencies are cached)
 
-scripts/hare_train.sh                                                   # GPU 0, run folders in ./outputs
+scripts/hare_train.sh                                                   # configs/default.yaml, GPU 0, run folders in ./outputs
+CONFIG=large GPUS=0,1 scripts/hare_train.sh                             # configs/large.yaml, container mae-train-large
 GPUS=0,1,2 OUTPUT_DIR=/mnt/fast0/$USER/mae-runs scripts/hare_train.sh   # any reserved / reservable folder
 GPUS=0,1 OUTPUT_DIR=/mnt/fast0/$USER/mae-runs scripts/hare_train.sh --resume /mnt/fast0/$USER/mae-runs/<run>/checkpoints/latest.pt
-hare logs -f mae-train
-hare rm mae-train   # before starting the next one with the same NAME
+hare logs -f mae-train-default
+hare rm mae-train-default   # before starting the next one with the same NAME
 ```
 
 The script:
@@ -123,11 +135,13 @@ The script:
 - reserves `OUTPUT_DIR` if no reservation covers it yet, and otherwise renews the covering reservation to the full
   28 days so that it does not run out during a long training (renew it by hand with `hare extend <dir>` for runs
   longer than that). Folders in your home directory need no reservation;
+- mounts `configs/` read-only over the configs in the image (reserving or renewing it like `OUTPUT_DIR`), so editing or
+  adding a config needs no rebuild, and passes `CONFIG` as `--model_config_name`;
 - mounts `OUTPUT_DIR` as the container's `--output_dir` (`/app/outputs`) and passes its host path as `HOST_OUTPUT_DIR`,
   so the printed output folder, checkpoint paths and the MLflow `output_dir` tag show the host path;
 - translates a host path given to `--resume` (it must be inside `OUTPUT_DIR`);
-- takes further `train.py` arguments as they are, and the settings `GPUS`, `OUTPUT_DIR`, `DATA_MOUNT`, `NAME`, `IMAGE`
-  and `SHM_SIZE` from the environment (see the top of the script).
+- takes further `train.py` arguments as they are, and the settings `CONFIG`, `GPUS`, `OUTPUT_DIR`, `DATA_MOUNT`, `NAME`
+  (default `mae-train-$CONFIG`), `IMAGE` and `SHM_SIZE` from the environment (see the top of the script).
 
 `train.py` checks at start-up that it can write to `--output_dir`, so a missing reservation or mount fails at once
 instead of at the first checkpoint.
@@ -135,8 +149,7 @@ instead of at the first checkpoint.
 Details:
 
 - Image names must start with your username.
-- The configs are baked into the image (mounting `configs/` would need another reservation), hence the rebuild after
-  editing one.
+- The image still contains a copy of `configs/` (for running it without the script); the mount hides it.
 - The dataset is mounted through its parent folder: hare only mounts private data folders that are not world-executable,
   and `HeiPorSPECTRAL` itself is `drwxrwxr-x`. It is mounted at the same path, so `DATASET.root` is unchanged.
 - `GPUS` are host GPU ids (as in `hare gpus`); inside the container they are renumbered from 0, which the script

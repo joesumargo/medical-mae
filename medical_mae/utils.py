@@ -16,12 +16,31 @@ def set_deterministic(seed=42):
     torch.backends.cudnn.benchmark = True
 
 
-def read_yaml(path) -> dict:
+def _deep_merge(base: dict, override: dict) -> dict:
+    """`override` on top of `base`: nested dicts are merged key by key, any other value replaces the base value."""
+    merged = dict(base)
+    for key, value in override.items():
+        if isinstance(value, dict) and isinstance(merged.get(key), dict):
+            merged[key] = _deep_merge(merged[key], value)
+        else:
+            merged[key] = value
+    return merged
+
+
+def read_yaml(path, _seen=()) -> dict:
     """
-    Helper function to read yaml file
+    Read a yaml config. A top-level `_base_: <file>` (relative to this file's folder) loads that config first and
+    applies this file's settings on top of it, so a variant only lists what differs. Bases can have bases themselves.
     """
+    path = os.path.realpath(path)
+    if path in _seen:
+        raise ValueError(f"Config inheritance cycle: {' -> '.join(_seen + (path,))}")
     with open(path, "r", encoding="utf-8") as file:
-        return yaml.safe_load(file)
+        cfg = yaml.safe_load(file) or {}
+    base = cfg.pop("_base_", None)
+    if base is None:
+        return cfg
+    return _deep_merge(read_yaml(os.path.join(os.path.dirname(path), base), _seen + (path,)), cfg)
 
 
 def save_checkpoint(path, state_dict, name):

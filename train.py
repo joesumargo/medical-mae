@@ -76,10 +76,11 @@ def find_free_port():
 
 def main_worker(rank, gpus, port, args):
     """Training process for one GPU. `rank` is the index into `gpus`."""
-    # Each process only sees its own GPU (as cuda:0); this must happen before CUDA is initialised
-    os.environ["CUDA_VISIBLE_DEVICES"] = gpus[rank]
+    # Every process sees all training GPUs (CUDA_VISIBLE_DEVICES is set in main) and uses cuda:<rank>. Do not hide
+    # the other GPUs from a process: NCCL then cannot check whether peer-to-peer access works between them, assumes
+    # it does, and fails on GPUs without P2P support (consumer cards) with "peer access is not supported".
     world_size = len(gpus)
-    torch.cuda.set_device(0)
+    torch.cuda.set_device(rank)
 
     set_deterministic()
     ckpt = None
@@ -107,8 +108,9 @@ def main_worker(rank, gpus, port, args):
 
 
 def train(rank, world_size, cfg, args, ckpt=None):
-    gpu_uuid = torch.cuda.get_device_properties(0).uuid
-    print(f"From Rank: {rank}, ==> Process group ready! (GPU {os.environ['CUDA_VISIBLE_DEVICES']}, GPU-{gpu_uuid})", flush=True)
+    gpu_uuid = torch.cuda.get_device_properties(rank).uuid
+    gpu_id = os.environ["CUDA_VISIBLE_DEVICES"].split(",")[rank]
+    print(f"From Rank: {rank}, ==> Process group ready! (GPU {gpu_id}, GPU-{gpu_uuid})", flush=True)
     log_cfg = cfg.get("LOGGING", {})
     eval_cfg = cfg.get("EVAL", {})
     start_epoch = ckpt["epoch"] + 1 if ckpt else 0
@@ -132,7 +134,7 @@ def train(rank, world_size, cfg, args, ckpt=None):
         else:
             tracker.log_model_info(model)
 
-        model = torch.nn.parallel.DistributedDataParallel(model, device_ids=[0])
+        model = torch.nn.parallel.DistributedDataParallel(model, device_ids=[rank])
         model.embed_dim = cfg["MODEL"]["embed_dim"]
         # all ranks share the seed up to here so that they start from identical weights;
         # from now on each rank needs its own random stream (e.g. for the masking noise),
@@ -244,6 +246,8 @@ def main():
     gpus = resolve_gpus(args.gpus)
     port = args.port or find_free_port()
     print(f"Training on GPUs {','.join(gpus)} (port {port})", flush=True)
+    # only the training GPUs, in --gpus order (rank i uses cuda:i); before CUDA is initialised, inherited by the workers
+    os.environ["CUDA_VISIBLE_DEVICES"] = ",".join(gpus)
 
     if len(gpus) == 1:
         # no extra process needed; easier to debug
