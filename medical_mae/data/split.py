@@ -98,11 +98,15 @@ def load_split(path):
     return split
 
 
-def cube_path(root, source, image_name):
-    """File of the cube for an image name such as "P086#2021_04_15_09_22_02"."""
+def cube_path(root, source, image_name, l1_dir=None):
+    """
+    File of the cube for an image name such as "P086#2021_04_15_09_22_02".
+    l1_dir: folder holding the L1 .blosc files (e.g. a copy on local disk, see scripts/cache_l1.sh);
+    default <root>/intermediates/preprocessing/L1.
+    """
     root = Path(root)
     if source == "L1":
-        return root / "intermediates" / "preprocessing" / "L1" / f"{image_name}.blosc"
+        return Path(l1_dir or root / "intermediates" / "preprocessing" / "L1") / f"{image_name}.blosc"
     if source == "raw":
         subject, timestamp = image_name.split("#")
         return root / "data" / "subjects" / subject / timestamp / f"{timestamp}_SpecCube.dat"

@@ -22,6 +22,8 @@
 #   NAME         container name (default: mae-train-$CONFIG)
 #   IMAGE        image (default: $USER/medical-mae:latest, built with `hare build -t $USER/medical-mae:latest .`)
 #   SHM_SIZE     shared memory for data loaders / NCCL (default: 32g)
+#   L1_CACHE     local copy of the L1 cubes (scripts/cache_l1.sh), mounted read-only at the same path; set
+#                DATASET.l1_dir to the same folder in the config (default: none, cubes are read from DATA_MOUNT)
 set -euo pipefail
 
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -33,6 +35,7 @@ DATA_MOUNT="${DATA_MOUNT:-/mnt/calabash/private/$USER}"
 NAME="${NAME:-mae-train-$CONFIG}"
 IMAGE="${IMAGE:-$USER/medical-mae:latest}"
 SHM_SIZE="${SHM_SIZE:-32g}"
+L1_CACHE="${L1_CACHE:+$(realpath -m "$L1_CACHE")}"
 CONTAINER_OUT=/app/outputs
 CONFIG_DIR="$REPO/configs"
 CONTAINER_CONFIGS=/app/configs
@@ -69,6 +72,12 @@ ensure_reserved() {  # reserve $1, or renew the reservation that covers it
 mkdir -p "$OUTPUT_DIR"
 ensure_reserved "$OUTPUT_DIR"
 ensure_reserved "$CONFIG_DIR"
+cache_mount=()
+if [[ -n "$L1_CACHE" ]]; then
+    [[ -d "$L1_CACHE" ]] || { echo "L1_CACHE=$L1_CACHE does not exist (run scripts/cache_l1.sh)" >&2; exit 1; }
+    ensure_reserved "$L1_CACHE"
+    cache_mount=(-v "$L1_CACHE:$L1_CACHE:ro")
+fi
 
 # --- train.py arguments -----------------------------------------------------------------------------------------
 # host GPUs 3,5 are GPUs 0,1 inside the container
@@ -95,7 +104,7 @@ env_file=()
 # --- run ----------------------------------------------------------------------------------------------------------
 hare run -d --name "$NAME" --gpus "\"device=$GPUS\"" -u "$(id -u):$(id -g)" --shm-size "$SHM_SIZE" \
     "${env_file[@]}" -e HOST_OUTPUT_DIR="$OUTPUT_DIR" \
-    -v "$DATA_MOUNT:$DATA_MOUNT:ro" \
+    -v "$DATA_MOUNT:$DATA_MOUNT:ro" "${cache_mount[@]}" \
     -v "$OUTPUT_DIR:$CONTAINER_OUT" \
     -v "$CONFIG_DIR:$CONTAINER_CONFIGS:ro" \
     "$IMAGE" "${args[@]}"

@@ -37,6 +37,7 @@ class HeiPorSpectralStream(HTCDatasetStream):
         self.crop_size = cfg.get("crop_size") or self.vol_size
         self.scale = cfg.get("scale", 1.0)
         self.patches_per_image = cfg.get("patches_per_image", 16)
+        self.cube_pool = max(cfg.get("cube_pool", 1), 1)
         super().__init__(paths, train=True, config=htc_config)
         # Built lazily in each worker (see reseed) so that MONAI's random state differs per worker
         self.spatial_aug = None
@@ -52,30 +53,44 @@ class HeiPorSpectralStream(HTCDatasetStream):
         return self.patches_per_image
 
     def iter_samples(self):
+        # Every worker keeps `cube_pool` decoded cubes and takes each crop from a random one of them. Reading a cube
+        # is by far the most expensive step, so many crops (patches_per_image) are cut from every cube; the pool keeps
+        # those crops from arriving in runs of the same cube, so that a batch mixes crops of many images.
         size = self.crop_size
-        for worker_index, path_index in self._iter_paths():
-            cube = self.read_experiment(self.paths[path_index])["features"]  # (480, 640, 100), float16 (L1) or float32 (raw)
-            height, width, _ = cube.shape
-            for _ in range(self.patches_per_image):
-                top = torch.randint(0, height - size + 1, (1,)).item()
-                left = torch.randint(0, width - size + 1, (1,)).item()
-                sample = cube[top : top + size, left : left + size].permute(2, 0, 1).float()
-                if self.scale != 1.0:
-                    sample = sample * self.scale
-                if size != self.vol_size:
-                    sample = F.interpolate(
-                        sample[None], size=(self.vol_size, self.vol_size), mode="bilinear", align_corners=False
-                    )[0]
-                if self.spatial_aug is not None:
-                    sample = self.spatial_aug(sample)
-                if self.spectral_aug is not None:
-                    sample = self.spectral_aug(sample)
+        paths = self._iter_paths()  # endless, reshuffled every epoch
+        pool = []  # [path_index, cube, crops left]
+        worker_index = None
+        while True:
+            while len(pool) < self.cube_pool:
+                worker_index, path_index = next(paths)
+                cube = self.read_experiment(self.paths[path_index])["features"]  # (480, 640, 100), float16 (L1) or float32 (raw)
+                pool.append([path_index, cube, self.patches_per_image])
+            j = torch.randint(0, len(pool), (1,)).item()
+            path_index, cube, _ = pool[j]
+            pool[j][2] -= 1
+            if pool[j][2] == 0:
+                pool.pop(j)
 
-                yield {
-                    "features": convert_to_tensor(sample, track_meta=False),
-                    "image_index": path_index,
-                    "worker_index": worker_index,
-                }
+            height, width, _ = cube.shape
+            top = torch.randint(0, height - size + 1, (1,)).item()
+            left = torch.randint(0, width - size + 1, (1,)).item()
+            sample = cube[top : top + size, left : left + size].permute(2, 0, 1).float()
+            if self.scale != 1.0:
+                sample = sample * self.scale
+            if size != self.vol_size:
+                sample = F.interpolate(
+                    sample[None], size=(self.vol_size, self.vol_size), mode="bilinear", align_corners=False
+                )[0]
+            if self.spatial_aug is not None:
+                sample = self.spatial_aug(sample)
+            if self.spectral_aug is not None:
+                sample = self.spectral_aug(sample)
+
+            yield {
+                "features": convert_to_tensor(sample, track_meta=False),
+                "image_index": path_index,
+                "worker_index": worker_index,
+            }
 
     def _add_shared_resources(self):
         self._add_image_index_shared()
@@ -84,6 +99,10 @@ class HeiPorSpectralStream(HTCDatasetStream):
 
 
 def _stream_worker_init(worker_id):
+    import blosc
+
+    # blosc decompresses with one thread per core by default; with many workers that oversubscribes the CPUs
+    blosc.set_nthreads(2)
     info = torch.utils.data.get_worker_info()
     seed = info.seed % 2**32
     random.seed(seed)
@@ -99,9 +118,9 @@ def build_stream_loader(cfg, rank=0, world_size=1, images=None):
     yields `epoch_size` crops per rank; by default ceil(images / world_size) * `patches_per_image`
     (identical on all ranks, so that DDP stays in step), rounded up to a multiple of the batch size.
 
-    cfg keys: root, source ("L1" or "raw"), l1_normalize (raw only), subjects, vol_size, crop_size, scale,
-    patches_per_image, spatial_aug/spectral_aug
-    (and their parameters), batch_size, num_workers, prefetch_factor, epoch_size.
+    cfg keys: root, source ("L1" or "raw"), l1_dir (L1 only), l1_normalize (raw only), subjects, vol_size, crop_size,
+    scale, patches_per_image, cube_pool, spatial_aug/spectral_aug
+    (and their parameters), batch_size, num_workers, prefetch_factor, timeout, epoch_size.
     batch_size must be divisible by num_workers.
     images: optional list of image names to train on (e.g. the train split); default all images.
     """
@@ -137,8 +156,12 @@ def build_stream_loader(cfg, rank=0, world_size=1, images=None):
     num_workers = max(cfg["num_workers"], 1)  # htc's stream loader needs at least one worker
     epoch_size = cfg.get("epoch_size") or images_per_rank * cfg.get("patches_per_image", 16)
     if source == "L1":
-        # intermediates/preprocessing/L1/<image_name>.blosc, float16, already L1-normalised
-        source_config = {"input/preprocessing": "L1"}
+        # intermediates/preprocessing/L1/<image_name>.blosc, float16, already L1-normalised. htc also accepts an
+        # absolute folder here, e.g. a copy of the L1 folder on local disk (scripts/cache_l1.sh)
+        l1_dir = cfg.get("l1_dir")
+        if l1_dir and not Path(l1_dir).is_dir():
+            raise FileNotFoundError(f"DATASET.l1_dir={l1_dir} does not exist (see scripts/cache_l1.sh)")
+        source_config = {"input/preprocessing": str(Path(l1_dir).resolve()) if l1_dir else "L1"}
     else:
         # data/subjects/<subject>/<timestamp>/<timestamp>_SpecCube.dat via htc's read_tivita_hsi, float32
         source_config = {
@@ -153,6 +176,8 @@ def build_stream_loader(cfg, rank=0, world_size=1, images=None):
         "dataloader_kwargs/batch_size": batch_size,
         "dataloader_kwargs/num_workers": num_workers,
         "dataloader_kwargs/prefetch_factor": cfg.get("prefetch_factor", 2),
+        # seconds the main process waits for a batch part before raising (0 = wait forever)
+        "dataloader_kwargs/timeout": cfg.get("timeout", 0),
     })
 
     dataset = HeiPorSpectralStream(paths, cfg, htc_config)

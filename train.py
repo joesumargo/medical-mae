@@ -81,6 +81,9 @@ def main_worker(rank, gpus, port, args):
     # it does, and fails on GPUs without P2P support (consumer cards) with "peer access is not supported".
     world_size = len(gpus)
     torch.cuda.set_device(rank)
+    # TF32 tensor cores for the float32 matmuls (Ampere and newer): much faster, ample precision for training
+    torch.backends.cuda.matmul.allow_tf32 = True
+    torch.backends.cudnn.allow_tf32 = True
 
     set_deterministic()
     ckpt = None
@@ -169,14 +172,15 @@ def train(rank, world_size, cfg, args, ckpt=None):
         n_epochs = cfg["ENGINE"]["epoch"]
         mask_ratio = cfg["MODEL"]["mask_ratio"]
         ckpt_every = log_cfg.get("ckpt_every", 50)
-        sample_every = log_cfg.get("sample_every", 1)
+        sample_every = log_cfg.get("sample_every", 50)
         eval_every = eval_cfg.get("every", 1)
         log_every_steps = log_cfg.get("log_every_steps", 0)
         run_id = tracker.run_id
 
+        amp = cfg["ENGINE"].get("amp")
+
         def on_step(step, loss, grad_norm):
-            if log_every_steps and (global_step + step) % log_every_steps == 0:
-                tracker.log_metrics({"train/loss_step": loss, "train/grad_norm_step": grad_norm}, step=global_step + step)
+            tracker.log_metrics({"train/loss_step": loss, "train/grad_norm_step": grad_norm}, step=global_step + step)
 
         if start_epoch >= n_epochs:
             print(f"From Rank: {rank}, ==> Nothing to do: checkpoint is at epoch {start_epoch - 1} of {n_epochs} (see --epochs)")
@@ -186,7 +190,17 @@ def train(rank, world_size, cfg, args, ckpt=None):
                 sampler.set_epoch(epoch)  # reshuffle the images every epoch
             torch.cuda.reset_peak_memory_stats()
             t0 = time.perf_counter()
-            stats = train_one_epoch(model, dataloader, optimizer, mask_ratio=mask_ratio, step_callback=on_step)
+            stats = train_one_epoch(
+                model,
+                dataloader,
+                optimizer,
+                mask_ratio=mask_ratio,
+                # rank 0 only: the other ranks would wait for the GPU at every logged step for nothing
+                step_callback=on_step if log_every_steps and tracker.active else None,
+                step_callback_every=log_every_steps or 1,
+                step_offset=global_step,
+                amp=amp,
+            )
             epoch_time = time.perf_counter() - t0
             global_step += stats["steps"]
 
