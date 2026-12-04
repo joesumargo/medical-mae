@@ -1870,6 +1870,22 @@ wheels = [
 ]
 
 [[package]]
+name = "lpips"
+version = "0.1.4"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "numpy" },
+    { name = "scipy" },
+    { name = "torch" },
+    { name = "torchvision" },
+    { name = "tqdm" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/e8/2d/4b8148d32f5bd461eb7d5daa54fcc998f86eaa709a57f4ef6aa4c62f024f/lpips-0.1.4.tar.gz", hash = "sha256:3846331df6c69688aec3d300a5eeef6c529435bc8460bd58201c3d62e56188fa", size = 18029, upload-time = "2021-08-25T22:10:32.803Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/9b/13/1df50c7925d9d2746702719f40e864f51ed66f307b20ad32392f1ad2bb87/lpips-0.1.4-py3-none-any.whl", hash = "sha256:fd537af5828b69d2e6ffc0a397bd506dbc28ca183543617690844c08e102ec5e", size = 53763, upload-time = "2021-08-25T22:10:31.257Z" },
+]
+
+[[package]]
 name = "markdown"
 version = "3.11.3"
 source = { registry = "https://pypi.org/simple" }
@@ -1997,6 +2013,7 @@ dependencies = [
     { name = "cuda-bindings" },
     { name = "cuml-cu12" },
     { name = "imsy-htc" },
+    { name = "lpips" },
     { name = "mlflow-skinny" },
     { name = "monai" },
     { name = "nvidia-ml-py" },
@@ -2013,6 +2030,7 @@ requires-dist = [
     { name = "cuda-bindings", specifier = ">=12.9.8,<13" },
     { name = "cuml-cu12", specifier = ">=26.10.0" },
     { name = "imsy-htc", specifier = ">=0.1.0" },
+    { name = "lpips", specifier = ">=0.1.4" },
     { name = "mlflow-skinny", specifier = ">=3.6" },
     { name = "monai", specifier = ">=1.6.1" },
     { name = "nvidia-ml-py", specifier = ">=13.615.71" },
