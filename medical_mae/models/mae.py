@@ -8,8 +8,22 @@ from medical_mae.utils import get_2d_sincos_pos_embed
 
 
 def build_model(cfg):
-    """Builds the MAESTER model from the MODEL section of the config."""
-    return MAESTER(
+    """
+    Builds the model from the MODEL section of the config: MAESTER, or ChannelMAESTER (per-channel tokens with
+    channel embeddings, see channel_mae.py) if `channel_vit` is set.
+    """
+    kwargs = {}
+    model_cls = MAESTER
+    if cfg.get("channel_vit", False):
+        from medical_mae.models.channel_mae import ChannelMAESTER
+
+        model_cls = ChannelMAESTER
+        kwargs = dict(
+            channel_group_size=cfg.get("channel_group_size", 1),
+            hcs=cfg.get("hcs", True),
+            mask_mode=cfg.get("mask_mode", "spatial"),
+        )
+    return model_cls(
         img_size=cfg["img_size"],
         in_chans=cfg.get("in_chans", 1),
         patch_size=cfg["patch_size"],
@@ -22,6 +36,7 @@ def build_model(cfg):
         mlp_ratio=cfg["mlp_ratio"],
         pos_encode_w=cfg["pos_encode_w"],
         norm_layer=partial(nn.LayerNorm, eps=1e-6),
+        **kwargs,
     )
 
 
