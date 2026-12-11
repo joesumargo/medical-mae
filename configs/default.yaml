@@ -52,8 +52,8 @@ OPTIM:  # AdamW
   schedule: "cosine"  # "cosine": decay from lr to min_lr until ENGINE.epoch; "constant": keep lr
   min_lr: 1.0e-5
   # clip the total gradient norm to this before every step; null = off. Healthy runs sit at ~0.02-0.05, so this
-  # only catches spikes (a constant-LR run without clipping diverged to norms of >1000)
-  clip_grad: 1.0
+  # only catches spikes early (a constant-LR run without clipping diverged to norms of >1000)
+  clip_grad: 0.2
 LOGGING:
   ckpt_every: 25  # save a checkpoint every N epochs (and after the last one); 0 = only after the last one
   mlflow: true
