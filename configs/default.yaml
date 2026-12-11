@@ -22,6 +22,9 @@ DATASET:
   cube_pool: 8  # htc loader: decoded cubes each worker draws its crops from (mixes images within a batch; ~60 MB each)
   # epoch_size: null  # htc loader: crops per rank and epoch; default = ceil(images / GPUs) * patches_per_image
   root: "/mnt/calabash/private/js4299/HeiPorSPECTRAL"  # folder containing data/ and intermediates/
+  # local NVMe copy of the L1 cubes (scripts/cache_l1.sh): over NFS the GPU starves. null = read the cubes from root.
+  # hare_train.sh mounts it by default (L1_CACHE)
+  l1_dir: "/mnt/faster0/js4299/HeiPorSPECTRAL_L1"
   source: "L1"  # "L1" = intermediates/preprocessing/L1/*.blosc, "raw" = data/subjects/*/*/*_SpecCube.dat
   subjects: null  # e.g. ["P086", "P087"]; null = all 11 subjects
   # train/test/unseen split (scripts/make_split.py): training uses only the "train" images; null = train on all

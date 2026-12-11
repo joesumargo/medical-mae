@@ -4,4 +4,3 @@ MODEL:
   mask_ratio: 0.25
 DATASET:
   batch_size: 256
-  l1_dir: "/mnt/faster0/js4299/HeiPorSPECTRAL_L1"  # scripts/cache_l1.sh; train with L1_CACHE=<this> scripts/hare_train.sh

@@ -24,7 +24,8 @@
 #   IMAGE        image (default: $USER/medical-mae:latest, built with `hare build -t $USER/medical-mae:latest .`)
 #   SHM_SIZE     shared memory for data loaders / NCCL (default: 32g)
 #   L1_CACHE     local copy of the L1 cubes (scripts/cache_l1.sh), mounted read-only at the same path; set
-#                DATASET.l1_dir to the same folder in the config (default: none, cubes are read from DATA_MOUNT)
+#                DATASET.l1_dir to the same folder in the config (default: /mnt/faster0/$USER/HeiPorSPECTRAL_L1, as in
+#                configs/default.yaml; L1_CACHE= with an empty value mounts none, then set DATASET.l1_dir: null)
 set -euo pipefail
 
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -36,6 +37,7 @@ DATA_MOUNT="${DATA_MOUNT:-/mnt/calabash/private/$USER}"
 NAME="${NAME:-mae-train-$CONFIG}"
 IMAGE="${IMAGE:-$USER/medical-mae:latest}"
 SHM_SIZE="${SHM_SIZE:-32g}"
+L1_CACHE="${L1_CACHE-/mnt/faster0/$USER/HeiPorSPECTRAL_L1}"  # L1_CACHE= (empty) mounts no cache
 L1_CACHE="${L1_CACHE:+$(realpath -m "$L1_CACHE")}"
 CONTAINER_OUT=/app/outputs
 CONFIG_DIR="$REPO/configs"

@@ -135,7 +135,7 @@ config's `DATASET.l1_dir` at the copy; `L1_CACHE` mounts it into the container:
 
 ```bash
 scripts/cache_l1.sh                                                     # -> /mnt/faster0/$USER/HeiPorSPECTRAL_L1
-L1_CACHE=/mnt/faster0/$USER/HeiPorSPECTRAL_L1 CONFIG=smaller_mask_small GPUS=1 scripts/hare_train.sh
+CONFIG=smaller_mask_small GPUS=1 scripts/hare_train.sh   # L1_CACHE defaults to /mnt/faster0/$USER/HeiPorSPECTRAL_L1
 ```
 
 The script:
@@ -188,7 +188,7 @@ Details:
 | `DATASET.loader` | `"htc"` (default): streaming loader from [imsy-htc](https://github.com/IMSY-DKFZ/htc) that takes `patches_per_image` crops from every cube it reads. `"torch"`: plain PyTorch `DataLoader`, one crop per cube read |
 | `DATASET.patches_per_image` | htc loader: crops per cube read. Reading a cube is the bottleneck, so higher is faster; also sets the epoch length (see `epoch_size`) |
 | `DATASET.cube_pool` | htc loader: decoded cubes each worker keeps and draws its crops from at random, so that a batch mixes crops of many images (`num_workers` × `cube_pool` images in flight, ~60 MB each) |
-| `DATASET.l1_dir` | Local copy of the L1 cubes made by [scripts/cache_l1.sh](scripts/cache_l1.sh). Over NFS the loader only gets ~3-4 cubes/s and the GPU sits idle; `null` reads from `root` |
+| `DATASET.l1_dir` | Local copy of the L1 cubes made by [scripts/cache_l1.sh](scripts/cache_l1.sh). Over NFS the loader only gets ~3-4 cubes/s and the GPU sits idle; `null` reads from `root`. Default: `/mnt/faster0/js4299/HeiPorSPECTRAL_L1` |
 | `DATASET.epoch_size` | htc loader: crops per GPU per epoch. Default: images per GPU × `patches_per_image` |
 | `DATASET.subjects` | Train on some pigs only, e.g. `["P086", "P087"]`; `null` for all 11 |
 | `DATASET.batch_size`, `DATASET.num_workers` | Per GPU. With the htc loader, `batch_size` must be divisible by `num_workers` |
