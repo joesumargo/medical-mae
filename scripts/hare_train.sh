@@ -12,6 +12,7 @@
 #   GPUS=0,1,2 OUTPUT_DIR=/mnt/fast0/$USER/mae-runs scripts/hare_train.sh --epochs 300
 #   GPUS=0,1 OUTPUT_DIR=/mnt/fast0/$USER/mae-runs scripts/hare_train.sh \
 #       --resume /mnt/fast0/$USER/mae-runs/<run>/checkpoints/latest.pt   # host path, translated for the container
+#       (--restart_from <checkpoint> is translated the same way)
 #
 # Settings (environment variables):
 #   CONFIG       config in configs/, without .yaml (default: default)
@@ -88,12 +89,12 @@ while (( $# )); do
     case "$1" in
         --gpus|--gpus=*) echo "Set the GPUs with GPUS=..., not --gpus" >&2; exit 1 ;;
         --model_config_*) echo "Set the config with CONFIG=<name in configs/>, not $1" >&2; exit 1 ;;
-        --resume)
+        --resume|--restart_from)
             ckpt="$(realpath -m "$2")"
             if [[ "$ckpt" != "$OUTPUT_DIR"/* ]]; then
-                echo "--resume $2 is not inside OUTPUT_DIR=$OUTPUT_DIR, so the container cannot see it" >&2; exit 1
+                echo "$1 $2 is not inside OUTPUT_DIR=$OUTPUT_DIR, so the container cannot see it" >&2; exit 1
             fi
-            args+=(--resume "$CONTAINER_OUT/${ckpt#"$OUTPUT_DIR"/}"); shift 2 ;;
+            args+=("$1" "$CONTAINER_OUT/${ckpt#"$OUTPUT_DIR"/}"); shift 2 ;;
         *) args+=("$1"); shift ;;
     esac
 done

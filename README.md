@@ -178,6 +178,7 @@ Details:
 | `--port` | a free port | Port used by `torch.distributed` to connect the GPU processes |
 | `--dist_backend` | `nccl` | `torch.distributed` backend |
 | `--resume` | none | Continue from a checkpoint, e.g. `outputs/<run>/checkpoints/latest.pt` (see below) |
+| `--restart_from` | none | Start a new run from a checkpoint's weights, optimizer state and epoch, with the settings of `--model_config_*` (see below) |
 | `--epochs` | none | Override `ENGINE.epoch`, e.g. to extend a resumed run |
 
 ### Main config options
@@ -193,9 +194,13 @@ Details:
 | `DATASET.batch_size`, `DATASET.num_workers` | Per GPU. With the htc loader, `batch_size` must be divisible by `num_workers` |
 | `DATASET.spatial_aug`, `DATASET.spectral_aug` | `true`/`false`: spatial (flips, 90° rotations) and spectral (intensity, per-band gain, noise) augmentation, independent of each other |
 | `DATASET.split_file` | Split file; training uses only its `train` images. `null` trains on everything and skips evaluation |
-| `ENGINE.epoch` | Number of epochs |
+| `ENGINE.epoch` | Number of epochs; also the length of the cosine LR schedule |
+| `OPTIM.lr`, `OPTIM.warmup_epochs`, `OPTIM.schedule`, `OPTIM.min_lr` | Peak learning rate, reached after a linear warmup; `"cosine"` then decays it to `min_lr` by `ENGINE.epoch` (updated every step), `"constant"` keeps it |
+| `OPTIM.clip_grad` | Clips the total gradient norm before every step (`null` = off). `train/clipped_frac` shows how often it acts |
 | `ENGINE.amp` | `"bf16"` (default): mixed-precision forward pass, ~2.3× faster on an RTX 3090; `null` for float32 |
 | `EVAL.every`, `EVAL.images_per_split`, `EVAL.crops_per_image` | Held-out evaluation: how often, and how many fixed crops of the `test`/`unseen` images (read once at start-up, kept in memory) |
+| `EVAL.monitor` | Held-out metric (default `test/loss`) for `checkpoints/best.pt` and early stopping |
+| `EVAL.early_stop_patience`, `EVAL.early_stop_min_delta` | Stop when `monitor` has not dropped by `min_delta` (relative) for `patience` epochs; `0` = never |
 | `MODEL.mask_ratio` | Fraction of patches that are masked |
 
 ### Output
@@ -213,8 +218,9 @@ Details:
 
   The folder is printed at start-up and stored as the MLflow tag `output_dir`.
 - Every `LOGGING.ckpt_every` epochs and after the last epoch, the checkpoint is written to `checkpoints/latest.pt`
-  (overwritten each time; MLflow keeps every one). It is a dict with `epoch`, `global_step`, `model` (the MAESTER state dict), `optimizer`,
-  `config`, `split` and `mlflow_run_id`; load the weights with
+  (overwritten each time; MLflow keeps every one). Whenever `EVAL.monitor` improves, the checkpoint is also written
+  to `checkpoints/best.pt` (MLflow keeps only the latest best). It is a dict with `epoch`, `global_step`, `model` (the MAESTER state dict), `optimizer`,
+  `config`, `split`, `best` and `mlflow_run_id`; load the weights with
   `model.load_state_dict(torch.load(path, weights_only=False)["model"])`.
 
 ### Resuming
@@ -231,6 +237,18 @@ The data order and masks after resuming differ from an uninterrupted run, so the
 bit-identical. MLflow also holds every checkpoint under `checkpoints/epoch_XXXX.pt`, so a run can
 be resumed on another machine after downloading one.
 
+To change settings instead, e.g. to restart a run that diverged from its last good checkpoint with a new LR schedule,
+use `--restart_from`:
+
+```bash
+uv run python train.py --gpus 0,1 --model_config_name channel_vit.yaml --restart_from outputs/<run>/checkpoints/best.pt
+```
+
+This takes the checkpoint's weights, optimizer state, epoch and split, but everything else from the given config
+(`MODEL` always comes from the checkpoint, since it must match the weights). The run gets a new run folder and a new
+MLflow run, tagged `restarted_from.*`, so the original curves stay as they were. The LR schedule is evaluated at the
+checkpoint's epoch, so with `warmup_epochs` below it there is no second warmup.
+
 ### Experiment tracking (MLflow / Databricks)
 
 With `LOGGING.mlflow: true` (default), rank 0 logs every run to MLflow. For Databricks, set
@@ -242,13 +260,14 @@ start-up; later tracking errors only print a warning so that a network hiccup do
 | What | Where in the run |
 | --- | --- |
 | Full config (flattened), world size, global batch size, parameter counts | Parameters |
-| `train/loss`, `train/grad_norm`, `train/lr`, `perf/epoch_time_s`, `perf/samples_per_s`, `perf/gpu_mem_peak_gb` | Metrics, per epoch |
-| `train/loss_step`, `train/grad_norm_step` | Metrics, every `log_every_steps` steps |
+| `train/loss`, `train/grad_norm` (mean, before clipping), `train/grad_norm_max`, `train/clipped_frac`, `train/lr`, `perf/epoch_time_s`, `perf/samples_per_s`, `perf/gpu_mem_peak_gb` | Metrics, per epoch |
+| `train/loss_step`, `train/grad_norm_step`, `train/lr_step` | Metrics, every `log_every_steps` steps |
+| `<EVAL.monitor>_best`, e.g. `test/loss_best` | Metrics, per evaluation |
 | `test/loss`, `test/sam_deg`, `unseen/loss`, `unseen/sam_deg`: masked MSE and spectral angle (degrees) on the held-out crops | Metrics, per `EVAL.every` epochs |
 | Reconstructions of `num_samples` held-out crops per split (same crops and mask every epoch): pseudo-RGB original, masked input, reconstruction, reconstruction with visible patches, error map | Images tab, keys `reconstructions_test`, `reconstructions_unseen` (per `sample_every` epochs) |
 | True vs reconstructed spectra of the same crops | Images tab, keys `spectra_test`, `spectra_unseen` |
 | The split file and image counts per split | Artifact `data/split.json`, parameters `n_images.*` |
-| Checkpoints | Artifacts, `checkpoints/epoch_XXXX.pt` |
+| Checkpoints | Artifacts, `checkpoints/epoch_XXXX.pt` and `checkpoints/best.pt` |
 | Config file, `git diff` against `HEAD`, `uv.lock`, model summary | Artifacts, `config/`, `code/`, `model/` |
 | CPU, RAM, disk, network and GPU usage of the rank-0 machine | System metrics (lists every GPU in the machine, not just the training ones) |
 
@@ -257,7 +276,8 @@ start-up; later tracking errors only print a warning so that a network hiccup do
 - **Loading speed.** Reading cubes is the bottleneck. From the network mount above, the htc loader reaches
   about 27 crops/s with L1 cubes (about 1 hour per epoch on one GPU), and raw cubes are slower still.
   Copy the data to a local disk for long runs.
-- **Epoch count.** The default `ENGINE.epoch: 2800` comes from the original MAESTER setup and is far too
-  many for this dataset at current loading speeds; set it for your run.
+- **Epoch count.** The default `ENGINE.epoch: 300` with early stopping. A 1000-epoch run at constant LR plateaued by
+  epoch ~60-85 and then diverged (gradient norm 0.02 → >1000 from epoch ~91), which led to the warmup + cosine
+  schedule and the gradient clipping. A training loss that is not finite stops the run.
 - **htc warnings.** htc prints `Could not find the environment variable PATH_HTC_RESULTS` once per process.
   It is harmless; `.env.template` sets `PATH_HTC_RESULTS` to silence it.

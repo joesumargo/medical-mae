@@ -1,4 +1,5 @@
 import argparse
+import math
 import os
 import socket
 import tempfile
@@ -18,7 +19,7 @@ import torch.distributed as dist
 import torch.multiprocessing as mp
 
 from medical_mae.data import build_dataloader, load_split
-from medical_mae.engine import build_eval_cache, build_optimizer, evaluate, select_images, train_one_epoch
+from medical_mae.engine import build_eval_cache, build_optimizer, evaluate, lr_at, select_images, train_one_epoch
 from medical_mae.models import build_model
 from medical_mae.tracking import Tracker, checkpoint_state
 from medical_mae.utils import read_yaml, set_deterministic
@@ -49,6 +50,14 @@ def parse_args():
         default=None,
         type=str,
         help="checkpoint to continue from (e.g. outputs/<run>/checkpoints/latest.pt); its config is used, not --model_config_*",
+    )
+    parser.add_argument(
+        "--restart_from",
+        default=None,
+        type=str,
+        help="checkpoint whose weights, optimizer state, epoch and split to start from, with the settings of "
+        "--model_config_* (except MODEL, which must match the weights) in a new run folder and MLflow run "
+        "(e.g. to restart a diverged run from an earlier checkpoint with a new LR schedule)",
     )
     parser.add_argument("--epochs", default=None, type=int, help="override ENGINE.epoch (e.g. to extend a resumed run)")
     return parser.parse_args()
@@ -93,6 +102,16 @@ def main_worker(rank, gpus, port, args):
         cfg = ckpt["config"]
     else:
         cfg = read_yaml(os.path.join(args.model_config_dir, args.model_config_name))
+    if args.restart_from:
+        ckpt = torch.load(args.restart_from, map_location="cpu", weights_only=False)
+        if cfg["MODEL"] != ckpt["config"]["MODEL"] and rank == 0:
+            print(
+                f"WARNING: MODEL of {args.model_config_name} differs from the checkpoint's; using the checkpoint's",
+                flush=True,
+            )
+        cfg["MODEL"] = ckpt["config"]["MODEL"]
+        # a new run: its own MLflow run and run folder, so the curves of the original run stay as they were
+        ckpt = {**ckpt, "mlflow_run_id": None, "parent_run_id": ckpt.get("mlflow_run_id")}
     if args.epochs is not None:
         cfg["ENGINE"]["epoch"] = args.epochs
     if rank == 0:
@@ -126,15 +145,21 @@ def train(rank, world_size, cfg, args, ckpt=None):
     tracker = Tracker(cfg, args, rank)
     # rank 0 only; fails here (not hours later) on a bad URI / experiment / login
     tracker.start(world_size, resume_run_id=ckpt and ckpt.get("mlflow_run_id"), resume_epoch=start_epoch - 1)
-    if not ckpt:
+    if not args.resume:
         tracker.log_split(split, split_file)
+    if args.restart_from:
+        tracker.set_tags({
+            "restarted_from.checkpoint": args.restart_from,
+            "restarted_from.epoch": str(ckpt["epoch"]),
+            "restarted_from.run_id": str(ckpt["parent_run_id"]),
+        })
     status = "FAILED"
     try:
         print(f"From Rank: {rank}, ==> Building model..")
         model = build_model(cfg["MODEL"]).cuda()
         if ckpt:
             model.load_state_dict(ckpt["model"])
-        else:
+        if not args.resume:
             tracker.log_model_info(model)
 
         model = torch.nn.parallel.DistributedDataParallel(model, device_ids=[rank])
@@ -178,9 +203,31 @@ def train(rank, world_size, cfg, args, ckpt=None):
         run_id = tracker.run_id
 
         amp = cfg["ENGINE"].get("amp")
+        optim_cfg = cfg["OPTIM"]
+        clip_grad = optim_cfg.get("clip_grad")
+        steps_per_epoch = getattr(dataloader, "steps_per_epoch", None) or len(dataloader)
+
+        # best held-out result so far: saved as checkpoints/best.pt, and the reference for early stopping
+        monitor = eval_cfg.get("monitor", "test/loss")
+        patience = eval_cfg.get("early_stop_patience", 0) or 0  # epochs without improvement; 0 = off
+        min_delta = eval_cfg.get("early_stop_min_delta", 0.0) or 0.0  # relative improvement that counts
+        # value/epoch: best so far (any improvement); ref_value/ref_epoch: last improvement by at least min_delta,
+        # which resets the early-stopping patience
+        no_best = {"metric": monitor, "value": float("inf"), "epoch": -1, "ref_value": float("inf"), "ref_epoch": -1}
+        # a resumed run carries on with its best; a restarted run is a new run, with its own best.pt
+        best = (ckpt.get("best") if args.resume else None) or no_best
+        if best["metric"] != monitor or "ref_epoch" not in best:
+            best = no_best
 
         def on_step(step, loss, grad_norm):
-            tracker.log_metrics({"train/loss_step": loss, "train/grad_norm_step": grad_norm}, step=global_step + step)
+            tracker.log_metrics(
+                {
+                    "train/loss_step": loss,
+                    "train/grad_norm_step": grad_norm,
+                    "train/lr_step": optimizer.param_groups[0]["lr"],
+                },
+                step=global_step + step,
+            )
 
         if start_epoch >= n_epochs:
             print(f"From Rank: {rank}, ==> Nothing to do: checkpoint is at epoch {start_epoch - 1} of {n_epochs} (see --epochs)")
@@ -190,6 +237,10 @@ def train(rank, world_size, cfg, args, ckpt=None):
                 sampler.set_epoch(epoch)  # reshuffle the images every epoch
             torch.cuda.reset_peak_memory_stats()
             t0 = time.perf_counter()
+
+            def lr_fn(step, epoch=epoch):
+                return lr_at(optim_cfg, epoch + min(step / steps_per_epoch, 1.0), n_epochs)
+
             stats = train_one_epoch(
                 model,
                 dataloader,
@@ -200,6 +251,8 @@ def train(rank, world_size, cfg, args, ckpt=None):
                 step_callback_every=log_every_steps or 1,
                 step_offset=global_step,
                 amp=amp,
+                clip_grad=clip_grad,
+                lr_fn=lr_fn,
             )
             epoch_time = time.perf_counter() - t0
             global_step += stats["steps"]
@@ -210,7 +263,9 @@ def train(rank, world_size, cfg, args, ckpt=None):
             metrics = {
                 "train/loss": loss.item(),
                 "train/grad_norm": stats["grad_norm"],
-                "train/lr": optimizer.param_groups[0]["lr"],
+                "train/grad_norm_max": stats["grad_norm_max"],
+                "train/clipped_frac": stats["clipped_frac"],
+                "train/lr": optimizer.param_groups[0]["lr"],  # of the last step, after the schedule
                 "perf/epoch_time_s": epoch_time,
                 "perf/samples_per_s": stats["samples"] * world_size / epoch_time,
                 "perf/gpu_mem_peak_gb": torch.cuda.max_memory_allocated() / 1e9,
@@ -221,6 +276,26 @@ def train(rank, world_size, cfg, args, ckpt=None):
                     result = evaluate(model.module, crops, mask_ratio, batch_size=eval_cfg.get("batch_size", 64))
                     metrics.update({f"{name}/loss": result["loss"], f"{name}/sam_deg": result["sam_deg"]} if result else {})
 
+            if not math.isfinite(metrics["train/loss"]):
+                # identical on all ranks (all-reduced), so all of them stop here
+                raise FloatingPointError(
+                    f"Training loss is {metrics['train/loss']} at epoch {epoch}; restart from the last good "
+                    "checkpoint (checkpoints/best.pt) with --restart_from and a lower OPTIM.lr"
+                )
+
+            # identical on all ranks: the held-out metrics are all-reduced in `evaluate`
+            improved = False
+            if monitor in metrics:
+                value = metrics[monitor]
+                improved = value < best["value"]
+                if improved:
+                    best = {**best, "value": value, "epoch": epoch}
+                if value < best["ref_value"] * (1.0 - min_delta):
+                    best = {**best, "ref_value": value, "ref_epoch": epoch}
+                metrics[f"{monitor}_best"] = best["value"]
+            stop = bool(patience) and best["ref_epoch"] >= 0 and epoch - best["ref_epoch"] >= patience
+            last = last or stop
+
             if rank == 0:
                 held_out = " ".join(f"{k} {v:.6f}" for k, v in metrics.items() if k.endswith("/loss") and k != "train/loss")
                 print(f"Epoch {epoch}: loss {loss.item():.6f} {held_out} ({epoch_time:.0f} s)", flush=True)
@@ -228,9 +303,21 @@ def train(rank, world_size, cfg, args, ckpt=None):
                 if sample_every and (epoch % sample_every == 0 or last):
                     for name, crops in samples.items():
                         tracker.log_samples(model.module, crops, mask_ratio, epoch, name)
-                if (ckpt_every and (epoch + 1) % ckpt_every == 0) or last:
-                    state = checkpoint_state(model.module, optimizer, epoch, cfg, global_step, run_id, split)
-                    tracker.save_checkpoint(state, epoch)
+                if improved or (ckpt_every and (epoch + 1) % ckpt_every == 0) or last:
+                    state = checkpoint_state(model.module, optimizer, epoch, cfg, global_step, run_id, split, best)
+                    if improved:
+                        tracker.save_best_checkpoint(state)
+                    if (ckpt_every and (epoch + 1) % ckpt_every == 0) or last:
+                        tracker.save_checkpoint(state, epoch)
+                if stop:
+                    print(
+                        f"Early stopping: no {min_delta:.1%} improvement of {monitor} for {patience} epochs "
+                        f"(best {best['value']:.6f} at epoch {best['epoch']})",
+                        flush=True,
+                    )
+                    tracker.set_tags({"early_stopped_at_epoch": str(epoch)})
+            if stop:
+                break
         status = "FINISHED"
     except KeyboardInterrupt:
         status = "KILLED"
@@ -256,6 +343,8 @@ def check_output_dir(output_dir):
 def main():
     print("Starting...", flush=True)
     args = parse_args()
+    if args.resume and args.restart_from:
+        raise SystemExit("Give either --resume (continue a run as it was) or --restart_from (new settings), not both")
     check_output_dir(args.output_dir)
     gpus = resolve_gpus(args.gpus)
     port = args.port or find_free_port()

@@ -43,13 +43,19 @@ DATASET:
   prefetch_factor: 4  # batches buffered ahead (htc loader: per shared ring buffer)
   batch_size: 32  # htc loader: must be divisible by num_workers
 ENGINE:
-  epoch: 1000
+  epoch: 300  # also the length of the cosine LR schedule; earlier runs at constant LR plateaued by ~epoch 60-85
   amp: "bf16"  # mixed precision forward pass ("bf16", "fp16" or null = float32); bf16 needs Ampere (RTX 30xx) or newer
 OPTIM:  # AdamW
-  lr: 1.5e-4
+  lr: 1.5e-4  # peak learning rate (after the warmup)
   reg_w: 1.0e-5  # weight decay
+  warmup_epochs: 5  # linear warmup from 0 to lr
+  schedule: "cosine"  # "cosine": decay from lr to min_lr until ENGINE.epoch; "constant": keep lr
+  min_lr: 1.0e-5
+  # clip the total gradient norm to this before every step; null = off. Healthy runs sit at ~0.02-0.05, so this
+  # only catches spikes (a constant-LR run without clipping diverged to norms of >1000)
+  clip_grad: 1.0
 LOGGING:
-  ckpt_every: 50  # save a checkpoint every N epochs (and after the last one); 0 = only after the last one
+  ckpt_every: 25  # save a checkpoint every N epochs (and after the last one); 0 = only after the last one
   mlflow: true
   # "databricks" uses DATABRICKS_HOST + DATABRICKS_TOKEN or the DEFAULT profile of ~/.databrickscfg;
   # "databricks://<profile>" picks another profile. An http(s):// MLflow tracking server works too.
@@ -65,3 +71,6 @@ EVAL:  # held-out evaluation on the test and unseen splits (needs DATASET.split_
   images_per_split: 128  # images per split, evenly spread over the split; null = all
   crops_per_image: 2  # fixed crops per image, read once and kept in memory (float16)
   batch_size: 64
+  monitor: "test/loss"  # saved as checkpoints/best.pt whenever it improves, and used for early stopping
+  early_stop_patience: 40  # stop after this many epochs without an improvement of early_stop_min_delta; 0 = off
+  early_stop_min_delta: 0.01  # relative: 0.01 = the metric must drop by 1% to reset the patience
