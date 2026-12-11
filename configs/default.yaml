@@ -1,5 +1,5 @@
 MODEL:
-  img_size: 240
+  img_size: 80
   in_chans: 100  # HeiPorSPECTRAL spectral channels
   patch_size: 5
   embed_dim: 192
@@ -16,14 +16,17 @@ DATASET:
   # "htc": streaming loader built on imsy-htc (many crops per cube read, shared pinned buffers)
   # "torch": plain DataLoader over HeiPorSpectralDataset (one crop per cube read)
   loader: "htc"
-  patches_per_image: 16  # htc loader: crops taken from each cube that is read
+  # htc loader: crops taken from each cube that is read. Reading a cube (~34 MB) is the bottleneck, so more crops
+  # per cube = more crops/s; one epoch is (train images / GPUs) * patches_per_image crops, so this also sets its length
+  patches_per_image: 64
+  cube_pool: 8  # htc loader: decoded cubes each worker draws its crops from (mixes images within a batch; ~60 MB each)
   # epoch_size: null  # htc loader: crops per rank and epoch; default = ceil(images / GPUs) * patches_per_image
   root: "/mnt/calabash/private/js4299/HeiPorSPECTRAL"  # folder containing data/ and intermediates/
   source: "L1"  # "L1" = intermediates/preprocessing/L1/*.blosc, "raw" = data/subjects/*/*/*_SpecCube.dat
   subjects: null  # e.g. ["P086", "P087"]; null = all 11 subjects
   # train/test/unseen split (scripts/make_split.py): training uses only the "train" images; null = train on all
   split_file: "splits/heiporspectral.json"
-  vol_size: 240
+  vol_size: 80
   crop_size: 80  # region cut from the 480x640 cube, resized to vol_size if different
   l1_normalize: true  # raw only: L1-normalise each pixel spectrum (as the L1 cubes are); if false, use scale: 1.0
   scale: 100.0  # L1-normalised spectra sum to 1 over 100 channels -> mean value 1
@@ -36,10 +39,12 @@ DATASET:
   # Set to 0 if the normalisation must be preserved.
   spectral_band_scale: 0.05  # per-band factor in [0.95, 1.05]
   spectral_noise_std: 0.02  # relative to the scaled data (mean 1)
-  num_workers: 8
+  num_workers: 16
+  prefetch_factor: 4  # batches buffered ahead (htc loader: per shared ring buffer)
   batch_size: 32  # htc loader: must be divisible by num_workers
 ENGINE:
-  epoch: 2800
+  epoch: 1000
+  amp: "bf16"  # mixed precision forward pass ("bf16", "fp16" or null = float32); bf16 needs Ampere (RTX 30xx) or newer
 OPTIM:  # AdamW
   lr: 1.5e-4
   reg_w: 1.0e-5  # weight decay
@@ -52,11 +57,11 @@ LOGGING:
   experiment: "/Users/joesumargo@gmail.com/medical-mae"  # Databricks workspace path, e.g. "/Users/<your-user>/medical-mae"; null = $MLFLOW_EXPERIMENT_NAME
   run_name: null  # null = random MLflow name
   num_samples: 8  # held-out crops (per split) whose reconstructions are logged (images + spectra); 0 = off
-  sample_every: 1  # epochs between sample logs
+  sample_every: 50  # epochs between reconstruction image/spectra logs to MLflow (and after the last one); 0 = off
   log_every_steps: 50  # step-level loss/grad norm; 0 = off
   system_metrics: true  # CPU/RAM/GPU utilisation of the rank-0 machine
 EVAL:  # held-out evaluation on the test and unseen splits (needs DATASET.split_file)
-  every: 1  # epochs between evaluations; 0 = off
+  every: 5  # epochs between evaluations; 0 = off
   images_per_split: 128  # images per split, evenly spread over the split; null = all
   crops_per_image: 2  # fixed crops per image, read once and kept in memory (float16)
   batch_size: 64

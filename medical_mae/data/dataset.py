@@ -22,6 +22,8 @@ class HeiPorSpectralDataset(Dataset):
     Args:
         cfg (dict):
             root (str): Path to the HeiPorSPECTRAL folder (the one containing `data/` and `intermediates/`).
+            l1_dir (str, optional): Folder with the L1 .blosc cubes, e.g. a copy on local disk
+                (scripts/cache_l1.sh). Default: <root>/intermediates/preprocessing/L1.
             source (str): "L1" for the preprocessed blosc cubes (default) or "raw" for the SpecCube.dat files.
             subjects (list[str], optional): Restrict to these subjects, e.g. ["P086", "P087"]. Default: all.
             vol_size (int): Side length of the returned crop.
@@ -47,16 +49,17 @@ class HeiPorSpectralDataset(Dataset):
         self.crop_size = cfg.get("crop_size") or self.vol_size
         self.l1_normalize = cfg.get("l1_normalize", True)
         self.scale = cfg.get("scale", 1.0)
+        self.l1_dir = cfg.get("l1_dir")
         self.spatial_aug, self.spectral_aug = build_augs(cfg)
 
         if images is not None:
             if self.source not in ("L1", "raw"):
                 raise ValueError(f"Unknown source {self.source!r}, expected 'L1' or 'raw'")
-            images = [(name.split("#")[0], cube_path(self.root, self.source, name)) for name in images]
+            images = [(name.split("#")[0], cube_path(self.root, self.source, name, self.l1_dir)) for name in images]
         elif self.source == "L1":
             # PXXX#YYYY_MM_DD_HH_MM_SS.blosc; the folder also holds the colorchecker recordings of
             # the technical validation (0202-00118#*.blosc), which are not animal data
-            paths = (self.root / "intermediates" / "preprocessing" / "L1").glob("P*#*.blosc")
+            paths = Path(self.l1_dir or self.root / "intermediates" / "preprocessing" / "L1").glob("P*#*.blosc")
             images = [(p.stem.split("#")[0], p) for p in paths]
         elif self.source == "raw":
             # PXXX/YYYY_MM_DD_HH_MM_SS/YYYY_MM_DD_HH_MM_SS_SpecCube.dat

@@ -1,0 +1,17 @@
+# Larger mask ratio with bigger batch size for more efficient gpu usage
+_base_: default.yaml
+MODEL:
+  mask_ratio: 0.75
+DATASET:
+  batch_size: 256  # must be divisible by num_workers
+  # Cubes are read straight from calabash. On the shared host the loader is limited by per-worker CPU (blosc
+  # decompression under load) and then by NFS: measured 8 workers 79 crops/s, 16 -> 158, 32 -> 187.
+  # 16 is the knee; 32 would double the RAM (~0.4 GB per worker + its cubes) for +18%.
+  num_workers: 16
+  cube_pool: 4  # 16 workers x 4 cubes -> up to 64 images per batch, ~4 GB of decoded cubes (8 would be ~8 GB)
+  # Ring buffer of prefetch_factor + 1 pinned slots of 256 crops (~0.66 GB each). Deeper prefetch cannot help a
+  # data-bound loader and only pins more RAM.
+  prefetch_factor: 2
+  # Fail with "DataLoader timed out" instead of hanging silently if a worker stalls (e.g. on the hard NFS mount);
+  # resume from checkpoints/latest.pt
+  timeout: 900

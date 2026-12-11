@@ -6,7 +6,10 @@ readme = "README.md"
 requires-python = ">=3.14"
 dependencies = [
     "blosc>=1.11.4",
+    "cuda-bindings>=12.9.8,<13",
+    "cuml-cu12>=26.10.0",
     "imsy-htc>=0.1.0",
+    "lpips>=0.1.4",
     "mlflow-skinny>=3.6",
     "monai>=1.6.1",
     "nvidia-ml-py>=13.615.71",
@@ -29,3 +32,4 @@ explicit = true
 
 [tool.uv]
 required-environments = ["sys_platform == 'linux' and platform_machine == 'x86_64'"]
+override-dependencies = ["nvidia-nvjitlink-cu12>=12.9,<13"]

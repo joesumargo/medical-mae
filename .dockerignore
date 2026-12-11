@@ -1,10 +1,36 @@
+# The image only needs: train.py, medical_mae/, configs/, splits/, pyproject.toml, uv.lock, .python-version
+
+# VCS, environments, secrets
 .git
+.gitignore
 .venv
 **/__pycache__
+**/*.pyc
 .env
+.env.template
+
+# Run outputs
 outputs/
 checkpoints/
 mlruns/
+logs/
+
+# Inference / evaluation outputs (embeddings/ is very large)
+embeddings/
+**/*.pt
+**/*.npy
+**/*.npz
+**/*.h5
+
+# Host-side scripts, evaluation and visualisation (notebooks, caches, rendered reports)
+scripts/
+**/*.ipynb
+**/*.png
+**/*.html
+
+# Docs and Docker files
+docs/
+README.md
 Dockerfile
 docker-compose.yml
 .dockerignore
