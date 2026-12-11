@@ -181,10 +181,13 @@ def build_stream_loader(cfg, rank=0, world_size=1, images=None):
     })
 
     dataset = HeiPorSpectralStream(paths, cfg, htc_config)
-    return StreamDataLoader(
+    loader = StreamDataLoader(
         dataset,
         htc_config,
         # Python 3.14 defaults to forkserver, which would re-import the training script in every worker
         multiprocessing_context="fork",
         worker_init_fn=_stream_worker_init,
     )
+    # for the per-step learning rate schedule (the epoch is rounded up to whole batches)
+    loader.steps_per_epoch = math.ceil(epoch_size / batch_size)
+    return loader

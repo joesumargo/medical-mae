@@ -189,10 +189,11 @@ def render_spectra(out, title):
 # --------------------------------------------------------------------------------------------------
 
 
-def checkpoint_state(model, optimizer, epoch, cfg, global_step, run_id=None, split=None):
+def checkpoint_state(model, optimizer, epoch, cfg, global_step, run_id=None, split=None, best=None):
     """
     Everything needed to resume (`--resume`) or to run inference. `state["model"]` is the bare MAESTER
-    state dict; `epoch` is the last completed epoch.
+    state dict; `epoch` is the last completed epoch. `best` = {"metric", "value", "epoch"}: the best held-out
+    result so far (for the best checkpoint and early stopping after a resume).
     """
     return {
         "epoch": epoch,
@@ -202,6 +203,7 @@ def checkpoint_state(model, optimizer, epoch, cfg, global_step, run_id=None, spl
         "config": cfg,
         "mlflow_run_id": run_id,
         "split": split,
+        "best": best,
     }
 
 
@@ -423,3 +425,34 @@ class Tracker:
 
         self._pending = [f for f in self._pending if not f.done()]
         self._pending.append(self._uploader.submit(_upload))
+
+    def save_best_checkpoint(self, state):
+        """
+        Rank 0: writes `<ckpt_dir>/best.pt` (overwritten at every improvement) and uploads it to the run's
+        `checkpoints/` artifacts in the background, where it also replaces the previous best.
+        """
+        if self.rank != 0:
+            return
+        self.ckpt_dir.mkdir(parents=True, exist_ok=True)
+        buf = io.BytesIO()
+        torch.save(state, buf)
+        data = bytes(buf.getbuffer())
+        print(f"Saving best checkpoint (epoch {state['epoch']}):", self._host_path(self.ckpt_dir / "best.pt"), flush=True)
+
+        def _write_and_upload():
+            # write under a temporary name first: an interrupted write never leaves a broken best.pt behind
+            tmp = self.ckpt_dir / "best.pt.tmp"
+            tmp.write_bytes(data)
+            os.replace(tmp, self.ckpt_dir / "best.pt")
+            if self.active:
+                self._safe(self._client.log_artifact, self.run_id, str(self.ckpt_dir / "best.pt"), "checkpoints")
+
+        self._pending = [f for f in self._pending if not f.done()]
+        self._pending.append(self._uploader.submit(_write_and_upload))
+
+    def set_tags(self, tags):
+        if not self.active:
+            return
+        import mlflow
+
+        self._safe(mlflow.set_tags, tags)

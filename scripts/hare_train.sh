@@ -12,6 +12,7 @@
 #   GPUS=0,1,2 OUTPUT_DIR=/mnt/fast0/$USER/mae-runs scripts/hare_train.sh --epochs 300
 #   GPUS=0,1 OUTPUT_DIR=/mnt/fast0/$USER/mae-runs scripts/hare_train.sh \
 #       --resume /mnt/fast0/$USER/mae-runs/<run>/checkpoints/latest.pt   # host path, translated for the container
+#       (--restart_from <checkpoint> is translated the same way)
 #
 # Settings (environment variables):
 #   CONFIG       config in configs/, without .yaml (default: default)
@@ -23,7 +24,8 @@
 #   IMAGE        image (default: $USER/medical-mae:latest, built with `hare build -t $USER/medical-mae:latest .`)
 #   SHM_SIZE     shared memory for data loaders / NCCL (default: 32g)
 #   L1_CACHE     local copy of the L1 cubes (scripts/cache_l1.sh), mounted read-only at the same path; set
-#                DATASET.l1_dir to the same folder in the config (default: none, cubes are read from DATA_MOUNT)
+#                DATASET.l1_dir to the same folder in the config (default: /mnt/faster0/$USER/HeiPorSPECTRAL_L1, as in
+#                configs/default.yaml; L1_CACHE= with an empty value mounts none, then set DATASET.l1_dir: null)
 set -euo pipefail
 
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -35,6 +37,7 @@ DATA_MOUNT="${DATA_MOUNT:-/mnt/calabash/private/$USER}"
 NAME="${NAME:-mae-train-$CONFIG}"
 IMAGE="${IMAGE:-$USER/medical-mae:latest}"
 SHM_SIZE="${SHM_SIZE:-32g}"
+L1_CACHE="${L1_CACHE-/mnt/faster0/$USER/HeiPorSPECTRAL_L1}"  # L1_CACHE= (empty) mounts no cache
 L1_CACHE="${L1_CACHE:+$(realpath -m "$L1_CACHE")}"
 CONTAINER_OUT=/app/outputs
 CONFIG_DIR="$REPO/configs"
@@ -88,12 +91,12 @@ while (( $# )); do
     case "$1" in
         --gpus|--gpus=*) echo "Set the GPUs with GPUS=..., not --gpus" >&2; exit 1 ;;
         --model_config_*) echo "Set the config with CONFIG=<name in configs/>, not $1" >&2; exit 1 ;;
-        --resume)
+        --resume|--restart_from)
             ckpt="$(realpath -m "$2")"
             if [[ "$ckpt" != "$OUTPUT_DIR"/* ]]; then
-                echo "--resume $2 is not inside OUTPUT_DIR=$OUTPUT_DIR, so the container cannot see it" >&2; exit 1
+                echo "$1 $2 is not inside OUTPUT_DIR=$OUTPUT_DIR, so the container cannot see it" >&2; exit 1
             fi
-            args+=(--resume "$CONTAINER_OUT/${ckpt#"$OUTPUT_DIR"/}"); shift 2 ;;
+            args+=("$1" "$CONTAINER_OUT/${ckpt#"$OUTPUT_DIR"/}"); shift 2 ;;
         *) args+=("$1"); shift ;;
     esac
 done
