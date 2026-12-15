@@ -42,12 +42,19 @@ DATASET:
   # Set to 0 if the normalisation must be preserved.
   spectral_band_scale: 0.05  # per-band factor in [0.95, 1.05]
   spectral_noise_std: 0.02  # relative to the scaled data (mean 1)
+  # true: the loader workers only read and crop, and each batch is converted, scaled and augmented on the GPU (same
+  # distributions). On the CPU the spectral noise alone is ~85% of a worker's time, which starves the GPU at large crops
+  gpu_aug: false
   num_workers: 16
   prefetch_factor: 4  # batches buffered ahead (htc loader: per shared ring buffer)
   batch_size: 32  # htc loader: must be divisible by num_workers
 ENGINE:
   epoch: 300  # also the length of the cosine LR schedule; earlier runs at constant LR plateaued by ~epoch 60-85
   amp: "bf16"  # mixed precision forward pass ("bf16", "fp16" or null = float32); bf16 needs Ampere (RTX 30xx) or newer
+  # torch.compile the training step: true fuses the many small kernels of this narrow model (~25% faster steps for
+  # ~1.5 min of compiling at the start); "reduce-overhead" also replays each step as CUDA graphs (single GPU only;
+  # several GPUs fall back to true). Evaluation and checkpoints use the uncompiled model
+  compile: false
 OPTIM:  # AdamW
   lr: 1.5e-4  # peak learning rate (after the warmup)
   reg_w: 1.0e-5  # weight decay

@@ -38,12 +38,19 @@ class HeiPorSpectralStream(HTCDatasetStream):
         self.scale = cfg.get("scale", 1.0)
         self.patches_per_image = cfg.get("patches_per_image", 16)
         self.cube_pool = max(cfg.get("cube_pool", 1), 1)
+        # gpu_aug: the workers only copy the crop as stored, (height, width, channels) in the cube's dtype; the
+        # conversion, scaling, resizing and augmentation happen per batch on the GPU (see StreamBatchPrep). Moving
+        # the channels first and converting to float32 on the CPU cost ~30x more than the copy itself
+        self.gpu_aug = bool(cfg.get("gpu_aug"))
+        self.stored_dtype = torch.float16 if cfg.get("source", "L1") == "L1" else torch.float32
         super().__init__(paths, train=True, config=htc_config)
         # Built lazily in each worker (see reseed) so that MONAI's random state differs per worker
         self.spatial_aug = None
         self.spectral_aug = None
 
     def reseed(self, seed):
+        if self.cfg.get("gpu_aug"):
+            return  # augmented per batch on the GPU (transforms.BatchAugment)
         self.spatial_aug, self.spectral_aug = build_augs(self.cfg)
         for aug in (self.spatial_aug, self.spectral_aug):
             if aug is not None:
@@ -74,6 +81,13 @@ class HeiPorSpectralStream(HTCDatasetStream):
             height, width, _ = cube.shape
             top = torch.randint(0, height - size + 1, (1,)).item()
             left = torch.randint(0, width - size + 1, (1,)).item()
+            if self.gpu_aug:
+                yield {
+                    "features": cube[top : top + size, left : left + size],
+                    "image_index": path_index,
+                    "worker_index": worker_index,
+                }
+                continue
             sample = cube[top : top + size, left : left + size].permute(2, 0, 1).float()
             if self.scale != 1.0:
                 sample = sample * self.scale
@@ -95,7 +109,63 @@ class HeiPorSpectralStream(HTCDatasetStream):
     def _add_shared_resources(self):
         self._add_image_index_shared()
         n_channels = self.config["input/n_channels"]
-        self._add_tensor_shared("features", torch.float32, n_channels, self.vol_size, self.vol_size)
+        if self.gpu_aug:
+            self._add_tensor_shared("features", self.stored_dtype, self.crop_size, self.crop_size, n_channels)
+        else:
+            self._add_tensor_shared("features", torch.float32, n_channels, self.vol_size, self.vol_size)
+
+
+class StreamBatchPrep:
+    """
+    With gpu_aug: turns a batch of raw crops from HeiPorSpectralStream, (batch, crop_size, crop_size, channels) in
+    the cube's dtype, into the model input on the GPU: (batch, channels, vol_size, vol_size) float32, multiplied by
+    `scale` and resized to vol_size, exactly as the workers do it without gpu_aug.
+    """
+
+    def __init__(self, cfg):
+        self.scale = cfg.get("scale", 1.0)
+        self.vol_size = cfg["vol_size"]
+
+    @torch.no_grad()
+    def __call__(self, x):
+        x = x.permute(0, 3, 1, 2).float()
+        if self.scale != 1.0:
+            x = x * self.scale
+        if x.shape[-1] != self.vol_size:
+            x = F.interpolate(x, size=(self.vol_size, self.vol_size), mode="bilinear", align_corners=False)
+        return x.contiguous()
+
+
+class AsyncStreamDataLoader(StreamDataLoader):
+    """
+    htc's StreamDataLoader without its `torch.cuda.synchronize()` before every batch.
+
+    htc waits for the GPU to finish *everything* queued (the whole previous training step) so that the workers cannot
+    overwrite a pinned buffer slot while it is still being copied to the GPU. That also stops the CPU from queueing the
+    next step while the GPU computes, so every step's CPU time (collecting the workers' batch parts, launching the
+    kernels) left the GPU idle: ~55-65% utilisation with the workers keeping up. Here each batch is copied on its own
+    CUDA stream and only that copy is waited for, which gives the same guarantee for the buffer slot.
+    """
+
+    def __iter__(self):
+        self.dataset.shuffle_paths()  # as htc: shuffle the paths at the start of every epoch
+        loader_it = iter(self.dataloader)
+        copy_stream = torch.cuda.Stream()
+        for _ in range(self.n_batches):
+            with torch.cuda.stream(copy_stream):
+                batch = (
+                    self._next_batch_single(loader_it)
+                    if self.single_mode
+                    else self._next_batch_collaborative(loader_it)
+                )
+            # once the copy is done the workers may refill the slot; the GPU keeps computing meanwhile
+            copy_stream.synchronize()
+            compute = torch.cuda.current_stream()
+            compute.wait_stream(copy_stream)
+            for value in batch.values():
+                if isinstance(value, torch.Tensor) and value.is_cuda:
+                    value.record_stream(compute)  # allocated on copy_stream, used on the compute stream
+            yield batch
 
 
 def _stream_worker_init(worker_id):
@@ -120,7 +190,7 @@ def build_stream_loader(cfg, rank=0, world_size=1, images=None):
 
     cfg keys: root, source ("L1" or "raw"), l1_dir (L1 only), l1_normalize (raw only), subjects, vol_size, crop_size,
     scale, patches_per_image, cube_pool, spatial_aug/spectral_aug
-    (and their parameters), batch_size, num_workers, prefetch_factor, timeout, epoch_size.
+    (and their parameters), gpu_aug (augment on the GPU instead, see `build_dataloader`), batch_size, num_workers, prefetch_factor, timeout, epoch_size.
     batch_size must be divisible by num_workers.
     images: optional list of image names to train on (e.g. the train split); default all images.
     """
@@ -161,7 +231,12 @@ def build_stream_loader(cfg, rank=0, world_size=1, images=None):
         l1_dir = cfg.get("l1_dir")
         if l1_dir and not Path(l1_dir).is_dir():
             raise FileNotFoundError(f"DATASET.l1_dir={l1_dir} does not exist (see scripts/cache_l1.sh)")
-        source_config = {"input/preprocessing": str(Path(l1_dir).resolve()) if l1_dir else "L1"}
+        source_config = {
+            "input/preprocessing": str(Path(l1_dir).resolve()) if l1_dir else "L1",
+            # load the cubes as stored: float32 would only double the RAM of every pooled cube (each crop is
+            # converted to float32 in iter_samples anyway) and makes htc warn about the lost precision
+            "input/features_dtype": "float16",
+        }
     else:
         # data/subjects/<subject>/<timestamp>/<timestamp>_SpecCube.dat via htc's read_tivita_hsi, float32
         source_config = {
@@ -181,7 +256,7 @@ def build_stream_loader(cfg, rank=0, world_size=1, images=None):
     })
 
     dataset = HeiPorSpectralStream(paths, cfg, htc_config)
-    loader = StreamDataLoader(
+    loader = AsyncStreamDataLoader(
         dataset,
         htc_config,
         # Python 3.14 defaults to forkserver, which would re-import the training script in every worker

@@ -1,0 +1,35 @@
+# Plain MAESTER (no ChannelViT), changed to learn features that separate tissues rather than interpolate them.
+# Why: the default (80 px crops, mask 0.5) clusters organs poorly (k-means macro Dice ~0.19 vs 0.80 for the htc
+# U-Net). The spectral-vs-structural analysis of that checkpoint shows it mostly fills masked patches in from their
+# neighbours, and an 80 px crop is usually the inside of a single organ, so it rarely has to tell tissues apart.
+# Everything else is as in default.yaml.
+_base_: default.yaml
+MODEL:
+  # 4x the field of view at the native resolution (no upsampling): crops now span tissue borders and several organs.
+  # 32 x 32 = 1024 tokens per crop
+  img_size: 160
+  # MAE: a high mask ratio stops the model from solving the task by interpolating from neighbouring patches.
+  # Only 256 tokens reach the encoder, so it costs about twice as much per crop as the default
+  mask_ratio: 0.75
+  # inference keeps the central 8 x 8 tokens of each window (12 tokens = 60 px of context on each side); 4 would make
+  # inference with 160 px windows 4x slower for no gain
+  central_patch: 8
+ENGINE:
+  # The main process was CPU-bound launching kernels on this oversubscribed host (GPU ~56% busy with the loader
+  # keeping up). With the loader of the same run, steps took 180 ms compiled and 125 ms with CUDA graphs
+  # ("reduce-overhead", single GPU only, see train.py)
+  compile: "reduce-overhead"
+DATASET:
+  vol_size: 160
+  crop_size: 160  # = vol_size: no resizing, the model sees tissue at the cube's own scale
+  batch_size: 32  # htc loader: must be divisible by num_workers
+  # each 160 px crop is 4x the default's, so keep fewer batches pinned in RAM
+  prefetch_factor: 2
+  # The host's RAM is shared and mostly taken by other jobs: with the default 16 workers x 8 cubes the first run was
+  # OOM-killed during epoch 0. 8 workers x 4 cubes holds ~2 GB of decoded cubes instead of ~8 GB
+  num_workers: 8
+  cube_pool: 4
+  # The workers only copy raw float16 crops; conversion, scaling and augmentation run per batch on the GPU. With the
+  # CPU doing them (the spectral noise alone ~130 ms per 160 px crop) 8 workers delivered ~50 crops/s, a quarter of
+  # what the GPU trains on (~200); now they deliver ~240 crops/s (16 workers: ~250, for twice the RAM)
+  gpu_aug: true

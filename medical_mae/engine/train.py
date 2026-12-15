@@ -48,6 +48,7 @@ def train_one_epoch(
     amp: str | None = None,
     clip_grad: float | None = None,
     lr_fn: Callable[[int], float] | None = None,
+    batch_transform: Callable[[torch.Tensor], torch.Tensor] | None = None,
 ) -> dict:
     """
     Runs one epoch of MAE pretraining.
@@ -57,6 +58,7 @@ def train_one_epoch(
     amp: "bf16" (or "fp16") runs the forward pass under autocast; None/"fp32" keeps everything in float32.
     clip_grad: clips the total gradient norm to this value before every step; None/0 = no clipping.
     lr_fn(step): learning rate for step `step` of this epoch (0-based), set before the optimizer step; None = keep it.
+    batch_transform(batch): applied to every batch once it is on the GPU, e.g. the loader's `gpu_augment`.
 
     Returns: {"loss": mean loss, "grad_norm": mean gradient norm (before clipping), "grad_norm_max",
     "clipped_frac": fraction of steps whose gradient was clipped, "steps", "samples"}.
@@ -86,6 +88,8 @@ def train_one_epoch(
         if isinstance(batch_data, dict):  # htc stream loader, already on the GPU
             batch_data = batch_data["features"]
         batch_data = batch_data.cuda(non_blocking=True)
+        if batch_transform is not None:
+            batch_data = batch_transform(batch_data)
         with torch.autocast("cuda", dtype=amp_dtype, enabled=amp_dtype is not None):
             batch_loss, _, _ = model(batch_data, mask_ratio=mask_ratio)
         scaler.scale(batch_loss).backward()

@@ -164,6 +164,19 @@ def train(rank, world_size, cfg, args, ckpt=None):
 
         model = torch.nn.parallel.DistributedDataParallel(model, device_ids=[rank])
         model.embed_dim = cfg["MODEL"]["embed_dim"]
+        # ENGINE.compile: the training steps run through torch.compile, which fuses the many small kernels of this
+        # narrow model (launching them kept the GPU waiting on one CPU core). Evaluation, samples and checkpoints
+        # keep using the plain `model.module`, so the saved state_dict is unchanged.
+        # "reduce-overhead" also replays each step as CUDA graphs (one launch instead of hundreds). It is used on one
+        # GPU only, on the module without the DDP wrapper: with a single rank DDP has no gradients to synchronise,
+        # and its backward hooks do not mix with CUDA graphs. With several GPUs it falls back to the default mode
+        compile_mode = cfg["ENGINE"].get("compile")
+        if compile_mode == "reduce-overhead" and world_size == 1:
+            train_model = torch.compile(model.module, mode="reduce-overhead")
+        elif compile_mode:
+            train_model = torch.compile(model)
+        else:
+            train_model = model
         # all ranks share the seed up to here so that they start from identical weights;
         # from now on each rank needs its own random stream (e.g. for the masking noise),
         # and a resumed run must not replay the random stream of the first epochs
@@ -242,7 +255,7 @@ def train(rank, world_size, cfg, args, ckpt=None):
                 return lr_at(optim_cfg, epoch + min(step / steps_per_epoch, 1.0), n_epochs)
 
             stats = train_one_epoch(
-                model,
+                train_model,
                 dataloader,
                 optimizer,
                 mask_ratio=mask_ratio,
@@ -253,6 +266,7 @@ def train(rank, world_size, cfg, args, ckpt=None):
                 amp=amp,
                 clip_grad=clip_grad,
                 lr_fn=lr_fn,
+                batch_transform=getattr(dataloader, "gpu_augment", None),
             )
             epoch_time = time.perf_counter() - t0
             global_step += stats["steps"]
