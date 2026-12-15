@@ -14,6 +14,9 @@ WORKDIR /app
 COPY pyproject.toml uv.lock .python-version ./
 RUN uv sync --locked --no-dev --no-install-project --no-cache
 
+# A C compiler for torch.compile (Triton builds its kernel launchers with it; ENGINE.compile)
+RUN apt-get update && apt-get install -y --no-install-recommends gcc libc6-dev && rm -rf /var/lib/apt/lists/*
+
 # Code, configs and the split file (data, outputs and .env are excluded, see .dockerignore)
 COPY . .
 # Readable by any user (the container runs as the host user; files keep their host modes, e.g. 600 under umask 077)

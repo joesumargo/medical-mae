@@ -1,0 +1,17 @@
+# Ablation for separation.yaml: only the mask ratio is raised (0.5 -> 0.75), crops stay at the default 80 px.
+# Compared with separation.yaml (160 px crops + mask 0.75), it shows how much of the change in organ separation
+# comes from the masking alone and how much from the larger field of view.
+# The other settings below change only speed and checkpointing, not what is learned, and match separation.yaml.
+_base_: default.yaml
+MODEL:
+  mask_ratio: 0.75
+ENGINE:
+  compile: "reduce-overhead"  # CUDA graphs, single GPU only (see train.py)
+DATASET:
+  # as separation.yaml: the host's RAM is shared and other jobs have OOM-killed runs
+  num_workers: 8
+  cube_pool: 4
+  prefetch_factor: 2
+  gpu_aug: true  # workers only copy raw float16 crops; conversion, scaling and augmentation run on the GPU
+LOGGING:
+  latest_every: 1  # resumable checkpoints/latest.pt after every epoch

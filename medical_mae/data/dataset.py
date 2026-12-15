@@ -50,7 +50,8 @@ class HeiPorSpectralDataset(Dataset):
         self.l1_normalize = cfg.get("l1_normalize", True)
         self.scale = cfg.get("scale", 1.0)
         self.l1_dir = cfg.get("l1_dir")
-        self.spatial_aug, self.spectral_aug = build_augs(cfg)
+        # with gpu_aug the batches are augmented on the GPU instead (transforms.BatchAugment)
+        self.spatial_aug, self.spectral_aug = (None, None) if cfg.get("gpu_aug") else build_augs(cfg)
 
         if images is not None:
             if self.source not in ("L1", "raw"):

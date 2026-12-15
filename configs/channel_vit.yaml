@@ -7,7 +7,7 @@ MODEL:
   # adjacent spectral bands per token. 1 = the paper (one token per band), but with 100 bands that is
   # 100 * 256 = 25,600 tokens per 80x80 crop. 10 gives 10 groups * 256 = 2,560 tokens.
   channel_group_size: 10
-  hcs: true  # train on a random subset of channel groups each batch (m ~ U{1..G}); the decoder still reconstructs all
+  hcs: false  # off for this run. When true: train on a random subset of channel groups each batch (m ~ U{1..G}); the decoder still reconstructs all
   # "spatial": a location is masked in all channel groups at once (exact per-patch mask for eval/plots)
   # "token": every (group, location) token is masked independently
   mask_mode: "spatial"
