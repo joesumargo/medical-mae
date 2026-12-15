@@ -210,6 +210,7 @@ def train(rank, world_size, cfg, args, ckpt=None):
         n_epochs = cfg["ENGINE"]["epoch"]
         mask_ratio = cfg["MODEL"]["mask_ratio"]
         ckpt_every = log_cfg.get("ckpt_every", 50)
+        latest_every = log_cfg.get("latest_every", 0)  # local latest.pt only, for resuming; 0 = off
         sample_every = log_cfg.get("sample_every", 50)
         eval_every = eval_cfg.get("every", 1)
         log_every_steps = log_cfg.get("log_every_steps", 0)
@@ -317,12 +318,16 @@ def train(rank, world_size, cfg, args, ckpt=None):
                 if sample_every and (epoch % sample_every == 0 or last):
                     for name, crops in samples.items():
                         tracker.log_samples(model.module, crops, mask_ratio, epoch, name)
-                if improved or (ckpt_every and (epoch + 1) % ckpt_every == 0) or last:
+                save_full = (ckpt_every and (epoch + 1) % ckpt_every == 0) or last
+                save_latest = latest_every and (epoch + 1) % latest_every == 0 and not save_full
+                if improved or save_full or save_latest:
                     state = checkpoint_state(model.module, optimizer, epoch, cfg, global_step, run_id, split, best)
                     if improved:
                         tracker.save_best_checkpoint(state)
-                    if (ckpt_every and (epoch + 1) % ckpt_every == 0) or last:
-                        tracker.save_checkpoint(state, epoch)
+                    if save_full:
+                        tracker.save_checkpoint(state, epoch)  # also becomes latest.pt once uploaded
+                    elif save_latest:
+                        tracker.save_latest_checkpoint(state)
                 if stop:
                     print(
                         f"Early stopping: no {min_delta:.1%} improvement of {monitor} for {patience} epochs "

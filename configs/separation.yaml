@@ -33,3 +33,7 @@ DATASET:
   # CPU doing them (the spectral noise alone ~130 ms per 160 px crop) 8 workers delivered ~50 crops/s, a quarter of
   # what the GPU trains on (~200); now they deliver ~240 crops/s (16 workers: ~250, for twice the RAM)
   gpu_aug: true
+LOGGING:
+  # the shared host's OOM killer ended the first full run in epoch 10, with only best.pt (epoch 5) on disk:
+  # keep a resumable latest.pt after every epoch (~70 MB, local only)
+  latest_every: 1

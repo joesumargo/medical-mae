@@ -66,6 +66,8 @@ OPTIM:  # AdamW
   clip_grad: 0.2
 LOGGING:
   ckpt_every: 25  # save a checkpoint every N epochs (and after the last one); 0 = only after the last one
+  # overwrite a local checkpoints/latest.pt (not uploaded) every N epochs, to resume a killed run with --resume; 0 = off
+  latest_every: 0
   mlflow: true
   # "databricks" uses DATABRICKS_HOST + DATABRICKS_TOKEN or the DEFAULT profile of ~/.databrickscfg;
   # "databricks://<profile>" picks another profile. An http(s):// MLflow tracking server works too.

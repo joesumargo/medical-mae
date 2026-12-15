@@ -426,6 +426,19 @@ class Tracker:
         self._pending = [f for f in self._pending if not f.done()]
         self._pending.append(self._uploader.submit(_upload))
 
+    def save_latest_checkpoint(self, state):
+        """
+        Rank 0: overwrites `<ckpt_dir>/latest.pt` locally (no upload), so that a killed run (e.g. by the host's OOM
+        killer) can be resumed with --resume without losing more than LOGGING.latest_every epochs.
+        """
+        if self.rank != 0:
+            return
+        self.ckpt_dir.mkdir(parents=True, exist_ok=True)
+        # write under a temporary name first: a kill during the write never leaves a broken latest.pt behind
+        tmp = self.ckpt_dir / "latest.pt.tmp"
+        torch.save(state, tmp)
+        os.replace(tmp, self.ckpt_dir / "latest.pt")
+
     def save_best_checkpoint(self, state):
         """
         Rank 0: writes `<ckpt_dir>/best.pt` (overwritten at every improvement) and uploads it to the run's
