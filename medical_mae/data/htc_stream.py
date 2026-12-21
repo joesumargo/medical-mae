@@ -256,7 +256,9 @@ def build_stream_loader(cfg, rank=0, world_size=1, images=None):
     })
 
     dataset = HeiPorSpectralStream(paths, cfg, htc_config)
-    loader = AsyncStreamDataLoader(
+    # async_loader: false = htc's own StreamDataLoader (synchronises the GPU before every batch)
+    loader_cls = AsyncStreamDataLoader if cfg.get("async_loader", True) else StreamDataLoader
+    loader = loader_cls(
         dataset,
         htc_config,
         # Python 3.14 defaults to forkserver, which would re-import the training script in every worker

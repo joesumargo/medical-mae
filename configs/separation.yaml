@@ -19,6 +19,10 @@ ENGINE:
   # keeping up). With the loader of the same run, steps took 180 ms compiled and 125 ms with CUDA graphs
   # ("reduce-overhead", single GPU only, see train.py)
   compile: "reduce-overhead"
+  # float32 (TF32 matmuls) instead of bf16: in bf16 every batch-32 run diverged (gradient norm 0.01 -> 1e3+ within a
+  # few epochs). Restarted from the same checkpoint, mask75 diverged in bf16 with or without the GPU-utilisation changes
+  # and stayed stable in float32 (configs/mask75_fp32.yaml, mask75_bf16_plain.yaml)
+  amp: null
 DATASET:
   vol_size: 160
   crop_size: 160  # = vol_size: no resizing, the model sees tissue at the cube's own scale
