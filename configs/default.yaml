@@ -45,6 +45,7 @@ DATASET:
   # true: the loader workers only read and crop, and each batch is converted, scaled and augmented on the GPU (same
   # distributions). On the CPU the spectral noise alone is ~85% of a worker's time, which starves the GPU at large crops
   gpu_aug: false
+  async_loader: true  # htc loader: copy batches on their own CUDA stream; false = htc's StreamDataLoader (syncs the GPU every batch)
   num_workers: 16
   prefetch_factor: 4  # batches buffered ahead (htc loader: per shared ring buffer)
   batch_size: 32  # htc loader: must be divisible by num_workers

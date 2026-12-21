@@ -1,0 +1,16 @@
+# Divergence test: mask75 without bf16 and without the GPU-utilisation changes (compile, GPU augmentation, async
+# loader), i.e. the setup of the stable fp32 runs. Restarted from mask75's epoch-35 best.pt, which was still healthy.
+_base_: default.yaml
+MODEL:
+  mask_ratio: 0.75
+ENGINE:
+  amp: null  # float32 (TF32 matmuls)
+  compile: false
+DATASET:
+  num_workers: 16
+  cube_pool: 4
+  prefetch_factor: 2
+  gpu_aug: false
+  async_loader: false
+LOGGING:
+  latest_every: 1

@@ -1,0 +1,5 @@
+# Divergence test: bf16 on the original pipeline (no compile, CPU augmentation, htc's StreamDataLoader), i.e.
+# mask75_fp32.yaml with bf16 back on. Restarted from mask75's epoch-35 best.pt.
+_base_: mask75_fp32.yaml
+ENGINE:
+  amp: "bf16"

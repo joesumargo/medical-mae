@@ -7,6 +7,10 @@ MODEL:
   mask_ratio: 0.75
 ENGINE:
   compile: "reduce-overhead"  # CUDA graphs, single GPU only (see train.py)
+  # float32 (TF32 matmuls) instead of bf16: in bf16 every batch-32 run diverged (gradient norm 0.01 -> 1e3+ within a
+  # few epochs). Restarted from the same checkpoint, mask75 diverged in bf16 with or without the GPU-utilisation changes
+  # and stayed stable in float32 (configs/mask75_fp32.yaml, mask75_bf16_plain.yaml)
+  amp: null
 DATASET:
   # as separation.yaml: the host's RAM is shared and other jobs have OOM-killed runs
   num_workers: 8

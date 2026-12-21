@@ -1,0 +1,5 @@
+# Divergence test, control: identical to mask75.yaml (bf16, compile, GPU augmentation, async loader), restarted from
+# the same epoch-35 best.pt as mask75_fp32.yaml
+_base_: mask75.yaml
+ENGINE:
+  amp: "bf16"  # mask75.yaml is float32 since the divergence tests
